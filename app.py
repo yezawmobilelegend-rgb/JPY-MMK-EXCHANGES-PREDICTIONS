@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-"""Professional Football Prediction Dashboard V8.6 (Elo Dampening, Probability Calibration & Backtest Status)
+"""Professional Football Prediction Dashboard V8.6 (League Performance Analytics & Live API Fix)
 
 Providers:
 - football-data.org v4: fixtures, recent finished results, standings
@@ -31,12 +31,9 @@ UTC = timezone.utc
 LOCAL_TZ = ZoneInfo("Asia/Yangon")
 FOOTBALL_DATA_BASE = "https://api.football-data.org/v4"
 ODDS_API_BASE = "https://api.the-odds-api.com/v4"
-LIVE_FOOTBALL_API_BASES = [
-    "https://live-football-api.com/api/v1",
-    "https://api.live-football-api.com/v1",
-]
+LIVE_FOOTBALL_API_BASE = "https://live-football-api.com/api/v1"
 REQUEST_TIMEOUT = 18
-MODEL_VERSION = "elo-dixon-coles-v8.6-calibrated"
+MODEL_VERSION = "elo-dixon-coles-v8.6-analytics"
 DIXON_COLES_RHO = -0.05
 HOME_ELO_ADVANTAGE = 50.0
 DEFAULT_ATTACK_POWER = 0.65
@@ -273,8 +270,8 @@ def http_json(
         return response.json(), None, response_headers
     except requests.Timeout:
         return None, "API request timed out.", {}
-    except (requests.RequestException, ValueError) as exc:
-        return None, f"API/network error: {exc}", {}
+    except (requests.RequestException, ValueError):
+        return None, "Network connection error while reaching API host.", {}
 
 
 # -----------------------------
@@ -503,31 +500,24 @@ def build_value_bets(model: Dict[str, Any], odds: Dict[str, Any]) -> List[Dict[s
 
 def live_football_get(
     api_key: str,
-    endpoints: Iterable[str],
+    endpoint: str,
     params: Optional[Dict[str, Any]] = None,
 ) -> Tuple[Optional[Any], Optional[str]]:
     if not api_key:
         return None, "Live Football API key is not configured."
     query_params = dict(params or {})
     query_params["api_key"] = api_key
-    last_error = "No response from Live Football API."
-
-    for base in LIVE_FOOTBALL_API_BASES:
-        for ep in endpoints:
-            clean_ep = ep.lstrip("/")
-            payload, err, _ = http_json(
-                f"{base}/{clean_ep}",
-                headers={"Accept": "application/json"},
-                params=query_params,
-            )
-            if not err and payload is not None:
-                if isinstance(payload, dict) and payload.get("error"):
-                    last_error = str(payload["error"])
-                    continue
-                return payload, None
-            if err:
-                last_error = err
-    return None, last_error
+    clean_ep = endpoint.lstrip("/")
+    payload, err, _ = http_json(
+        f"{LIVE_FOOTBALL_API_BASE}/{clean_ep}",
+        headers={"Accept": "application/json"},
+        params=query_params,
+    )
+    if err:
+        return None, err
+    if isinstance(payload, dict) and payload.get("error"):
+        return None, str(payload["error"])
+    return payload, None
 
 
 def _extract_items(payload: Any, keys: Tuple[str, ...]) -> List[Dict[str, Any]]:
@@ -571,16 +561,17 @@ def fetch_live_football_team_news(
         result["errors"].append("Live Football API key is not configured.")
         return result
 
-    fixtures_payload, fixture_err = live_football_get(
+    matches_payload, matches_err = live_football_get(
         api_key,
-        endpoints=("fixtures", "matches", "events"),
-        params={"league": league_slug, "date": kickoff_date},
+        endpoint="matches",
+        params={"date": kickoff_date, "league": league_slug, "lang": "en"},
     )
-    if fixture_err:
-        result["errors"].append(f"Fixtures lookup: {fixture_err}")
+    if matches_err:
+        result["errors"].append(f"Matches lookup: {matches_err}")
+        return result
 
     matched_fixture: Dict[str, Any] = {}
-    for item in _extract_items(fixtures_payload, ("fixtures", "matches", "events", "results")):
+    for item in _extract_items(matches_payload, ("matches", "fixtures", "events", "results")):
         f_home = (
             item.get("home_team")
             or item.get("home")
@@ -603,40 +594,29 @@ def fetch_live_football_team_news(
     )
     result["match_id"] = match_id
 
-    detail_params: Dict[str, Any] = {"league": league_slug, "date": kickoff_date}
-    if match_id is not None:
-        detail_params["match_id"] = match_id
-        detail_params["id"] = match_id
+    if not match_id:
+        result["errors"].append(f"{kickoff_date} ({league_slug}) အတွက် Live Football API တွင် ပွဲစဉ် match_id မတွေ့ရှိသေးပါ။")
+        return result
 
-    inj_payload, inj_err = live_football_get(
-        api_key,
-        endpoints=("injuries", "match/injuries", "fixture/injuries"),
-        params=detail_params,
-    )
+    detail_params: Dict[str, Any] = {"match_id": match_id, "lang": "en"}
+
+    inj_payload, inj_err = live_football_get(api_key, endpoint="injuries", params=detail_params)
     if inj_err:
         result["errors"].append(f"Injuries: {inj_err}")
     else:
         result["injuries"] = _extract_items(inj_payload, ("injuries", "sidelined", "absences"))
 
-    lineup_payload, lineup_err = live_football_get(
-        api_key,
-        endpoints=("lineups", "match/lineups", "fixture/lineups"),
-        params=detail_params,
-    )
+    lineup_payload, lineup_err = live_football_get(api_key, endpoint="lineups", params=detail_params)
     if lineup_err:
         result["errors"].append(f"Lineups: {lineup_err}")
     else:
         result["lineups"] = _extract_items(lineup_payload, ("lineups", "lineup", "starting_xi"))
 
-    stats_payload, stats_err = live_football_get(
-        api_key,
-        endpoints=("statistics", "stats", "match/statistics", "fixture/statistics"),
-        params=detail_params,
-    )
+    stats_payload, stats_err = live_football_get(api_key, endpoint="live_match_details", params=detail_params)
     if stats_err:
-        result["errors"].append(f"Statistics: {stats_err}")
+        result["errors"].append(f"Match details: {stats_err}")
     else:
-        result["statistics"] = _extract_items(stats_payload, ("statistics", "stats"))
+        result["statistics"] = _extract_items(stats_payload, ("statistics", "stats", "match"))
 
     return result
 
@@ -816,7 +796,6 @@ def _team_venue_rate(values: List[float], fallback: float, window: int = 12) -> 
     recent = values[-window:]
     weights = np.linspace(0.65, 1.0, len(recent))
     weighted_avg = float(np.average(recent, weights=weights))
-    # Empirical Bayes shrinkage toward league average when sample size is small
     prior_weight = 4.0
     return (weighted_avg * len(recent) + fallback * prior_weight) / (len(recent) + prior_weight)
 
@@ -830,14 +809,12 @@ def calibrate_probabilities(
     shrink: float = DEFAULT_CALIBRATION_SHRINK,
 ) -> Tuple[float, float, float, float, float]:
     s = clamp(shrink, 0.0, 0.55)
-    # 1X2 calibration toward realistic football base rates (37% H / 27% D / 36% A)
     cal_h = (1.0 - s) * home_win + s * 0.37
     cal_d = (1.0 - s) * draw + s * 0.27
     cal_a = (1.0 - s) * away_win + s * 0.36
     tot_1x2 = cal_h + cal_d + cal_a
     cal_h, cal_d, cal_a = cal_h / tot_1x2, cal_d / tot_1x2, cal_a / tot_1x2
 
-    # O/U 2.5 calibration toward 50/50 baseline to prevent extreme 85%-90% overconfidence
     cal_o = (1.0 - s) * over25 + s * 0.50
     cal_u = (1.0 - s) * under25 + s * 0.50
     tot_ou = cal_o + cal_u
@@ -880,7 +857,6 @@ def predict_match(
     a_att_idx = clamp((a_att_rate / league_a_avg) ** atk_pow, 0.65, 1.48)
     h_def_idx = clamp((h_def_rate / league_a_avg) ** atk_pow, 0.65, 1.48)
 
-    # Dampened Elo factor to prevent extreme 90%+ predictions on lopsided Elo gaps
     elo_diff = clamp((h_elo + HOME_ELO_ADVANTAGE) - a_elo, -320.0, 320.0)
     strength_ratio = 10.0 ** (elo_diff / 400.0)
     elo_h_factor = clamp(strength_ratio ** 0.22, 0.78, 1.32)
@@ -1018,6 +994,16 @@ def _pick_status_tag(prob: float, min_strong_prob: float) -> str:
     return "SKIP"
 
 
+def _safe_rate(hits: int, total: int) -> Optional[float]:
+    return (hits / total) if total > 0 else None
+
+
+def _fmt_rate(val: Optional[float], count: int) -> str:
+    if val is None or count == 0:
+        return "— (0)"
+    return f"{val * 100:.1f}% ({count})"
+
+
 def run_auto_backtest(
     finished_matches: List[Dict[str, Any]],
     attack_power: float = DEFAULT_ATTACK_POWER,
@@ -1037,11 +1023,7 @@ def run_auto_backtest(
     if len(valid) < 20:
         return {
             "evaluated": 0,
-            "result_hit_rate": None,
-            "ou25_hit_rate": None,
-            "strong_count": 0,
-            "strong_hit_rate": None,
-            "skip_count": 0,
+            "analytics": {},
             "rows": [],
         }
 
@@ -1050,10 +1032,41 @@ def run_auto_backtest(
     test_set = valid[split_idx:]
 
     res_hits = 0
+    strong_1x2_n = 0
+    strong_1x2_hits = 0
+    strong_1_n = 0
+    strong_1_hits = 0
+    strong_2_n = 0
+    strong_2_hits = 0
+
+    mod_1x2_n = 0
+    mod_1x2_hits = 0
+    mod_1_n = 0
+    mod_1_hits = 0
+    mod_2_n = 0
+    mod_2_hits = 0
+
     ou_hits = 0
-    strong_total = 0
-    strong_hits = 0
-    skip_total = 0
+    strong_ou_n = 0
+    strong_ou_hits = 0
+    strong_o_n = 0
+    strong_o_hits = 0
+    strong_u_n = 0
+    strong_u_hits = 0
+
+    mod_ou_n = 0
+    mod_ou_hits = 0
+    mod_o_n = 0
+    mod_o_hits = 0
+    mod_u_n = 0
+    mod_u_hits = 0
+
+    exact_hits = 0
+    brier_scores: List[float] = []
+    log_losses: List[float] = []
+    top_pred_probs: List[float] = []
+    top_pred_hits: List[float] = []
+
     rows: List[Dict[str, Any]] = []
 
     for m in test_set:
@@ -1072,61 +1085,162 @@ def run_auto_backtest(
 
         hg = int(m["score"]["fullTime"]["home"])
         ag = int(m["score"]["fullTime"]["away"])
+        actual_score = f"{hg}-{ag}"
 
         actual_res = "Home" if hg > ag else ("Away" if ag > hg else "Draw")
-        res_candidates = [
-            ("Home", p["home_win"]),
-            ("Draw", p["draw"]),
-            ("Away", p["away_win"]),
+        y_vec = [
+            1.0 if actual_res == "Home" else 0.0,
+            1.0 if actual_res == "Draw" else 0.0,
+            1.0 if actual_res == "Away" else 0.0,
         ]
-        pred_res, pred_res_prob = max(res_candidates, key=lambda x: x[1])
+        p_vec = [
+            clamp(float(p["home_win"]), 1e-6, 1.0 - 1e-6),
+            clamp(float(p["draw"]), 1e-6, 1.0 - 1e-6),
+            clamp(float(p["away_win"]), 1e-6, 1.0 - 1e-6),
+        ]
+        brier_scores.append(sum((pv - yv) ** 2 for pv, yv in zip(p_vec, y_vec)) / 3.0)
+        actual_idx = 0 if actual_res == "Home" else (1 if actual_res == "Draw" else 2)
+        log_losses.append(-math.log(p_vec[actual_idx]))
+
+        pred_res, pred_res_prob = max(
+            [("Home", p["home_win"]), ("Draw", p["draw"]), ("Away", p["away_win"])],
+            key=lambda x: x[1],
+        )
         res_ok = pred_res == actual_res
         if res_ok:
             res_hits += 1
+
+        if pred_res_prob >= min_strong_prob:
+            strong_1x2_n += 1
+            if res_ok:
+                strong_1x2_hits += 1
+            if pred_res == "Home":
+                strong_1_n += 1
+                if res_ok:
+                    strong_1_hits += 1
+            elif pred_res == "Away":
+                strong_2_n += 1
+                if res_ok:
+                    strong_2_hits += 1
+        elif pred_res_prob >= 0.55:
+            mod_1x2_n += 1
+            if res_ok:
+                mod_1x2_hits += 1
+            if pred_res == "Home":
+                mod_1_n += 1
+                if res_ok:
+                    mod_1_hits += 1
+            elif pred_res == "Away":
+                mod_2_n += 1
+                if res_ok:
+                    mod_2_hits += 1
 
         actual_ou = "Over 2.5" if (hg + ag) >= 3 else "Under 2.5"
         if p["over25"] >= p["under25"]:
             pred_ou, pred_ou_prob = "Over 2.5", p["over25"]
         else:
             pred_ou, pred_ou_prob = "Under 2.5", p["under25"]
+
         ou_ok = pred_ou == actual_ou
         if ou_ok:
             ou_hits += 1
 
+        if pred_ou_prob >= min_strong_prob:
+            strong_ou_n += 1
+            if ou_ok:
+                strong_ou_hits += 1
+            if pred_ou == "Over 2.5":
+                strong_o_n += 1
+                if ou_ok:
+                    strong_o_hits += 1
+            else:
+                strong_u_n += 1
+                if ou_ok:
+                    strong_u_hits += 1
+        elif pred_ou_prob >= 0.55:
+            mod_ou_n += 1
+            if ou_ok:
+                mod_ou_hits += 1
+            if pred_ou == "Over 2.5":
+                mod_o_n += 1
+                if ou_ok:
+                    mod_o_hits += 1
+            else:
+                mod_u_n += 1
+                if ou_ok:
+                    mod_u_hits += 1
+
+        top_exact = pred["top_scores"][0][0] if pred.get("top_scores") else ""
+        exact_ok = top_exact == actual_score
+        if exact_ok:
+            exact_hits += 1
+
+        top_prob, top_hit = (
+            (pred_res_prob, 1.0 if res_ok else 0.0)
+            if pred_res_prob >= pred_ou_prob
+            else (pred_ou_prob, 1.0 if ou_ok else 0.0)
+        )
+        top_pred_probs.append(top_prob)
+        top_pred_hits.append(top_hit)
+
         best_prob = max(pred_res_prob, pred_ou_prob)
-        best_ok = res_ok if pred_res_prob >= pred_ou_prob else ou_ok
         status_tag = _pick_status_tag(best_prob, min_strong_prob)
-
-        if status_tag == "STRONG":
-            strong_total += 1
-            if best_ok:
-                strong_hits += 1
-        elif status_tag == "SKIP":
-            skip_total += 1
-
         res_cell = f"SKIP ({pred_res} {pred_res_prob*100:.0f}%)" if pred_res_prob < 0.55 else f"{pred_res} ({pred_res_prob*100:.0f}%)"
         ou_cell = f"SKIP ({pred_ou} {pred_ou_prob*100:.0f}%)" if pred_ou_prob < 0.55 else f"{pred_ou} ({pred_ou_prob*100:.0f}%)"
 
         rows.append({
             "Match": f"{h_n} vs {a_n}",
-            "Score": f"{hg}-{ag}",
+            "Score": actual_score,
             "Status": status_tag,
             "1X2 Pick": res_cell,
             "1X2": "⏭️" if pred_res_prob < 0.55 else ("✅" if res_ok else "❌"),
             "O/U Pick": ou_cell,
             "O/U": "⏭️" if pred_ou_prob < 0.55 else ("✅" if ou_ok else "❌"),
+            "Top Score": f"{top_exact} {'✅' if exact_ok else '❌'}",
         })
 
         history.append(m)
 
     n_eval = len(rows)
+    mean_pred_prob = float(np.mean(top_pred_probs)) if top_pred_probs else None
+    mean_actual_hit = float(np.mean(top_pred_hits)) if top_pred_hits else None
+    cal_gap = abs(mean_pred_prob - mean_actual_hit) if (mean_pred_prob is not None and mean_actual_hit is not None) else None
+    cal_score = max(0.0, 1.0 - cal_gap) if cal_gap is not None else None
+
+    analytics = {
+        "1x2": {
+            "Overall 1×2 Hit Rate": _fmt_rate(_safe_rate(res_hits, n_eval), n_eval),
+            "Strong 1×2": _fmt_rate(_safe_rate(strong_1x2_hits, strong_1x2_n), strong_1x2_n),
+            "Strong 1": _fmt_rate(_safe_rate(strong_1_hits, strong_1_n), strong_1_n),
+            "Strong 2": _fmt_rate(_safe_rate(strong_2_hits, strong_2_n), strong_2_n),
+            "Moderate 1×2": _fmt_rate(_safe_rate(mod_1x2_hits, mod_1x2_n), mod_1x2_n),
+            "Moderate 1": _fmt_rate(_safe_rate(mod_1_hits, mod_1_n), mod_1_n),
+            "Moderate 2": _fmt_rate(_safe_rate(mod_2_hits, mod_2_n), mod_2_n),
+        },
+        "ou": {
+            "Overall O/U Hit Rate": _fmt_rate(_safe_rate(ou_hits, n_eval), n_eval),
+            "Strong O/U": _fmt_rate(_safe_rate(strong_ou_hits, strong_ou_n), strong_ou_n),
+            "Strong O": _fmt_rate(_safe_rate(strong_o_hits, strong_o_n), strong_o_n),
+            "Strong U": _fmt_rate(_safe_rate(strong_u_hits, strong_u_n), strong_u_n),
+            "Moderate O/U": _fmt_rate(_safe_rate(mod_ou_hits, mod_ou_n), mod_ou_n),
+            "Moderate O": _fmt_rate(_safe_rate(mod_o_hits, mod_o_n), mod_o_n),
+            "Moderate U": _fmt_rate(_safe_rate(mod_u_hits, mod_u_n), mod_u_n),
+        },
+        "quality": {
+            "Exact Score Accuracy": _fmt_rate(_safe_rate(exact_hits, n_eval), n_eval),
+            "Brier Score": f"{float(np.mean(brier_scores)):.4f}" if brier_scores else "—",
+            "Log Loss": f"{float(np.mean(log_losses)):.4f}" if log_losses else "—",
+            "Probability Calibration": (
+                f"{cal_score*100:.1f}% (Pred {mean_pred_prob*100:.1f}% vs Act {mean_actual_hit*100:.1f}%)"
+                if cal_score is not None and mean_pred_prob is not None and mean_actual_hit is not None
+                else "—"
+            ),
+        },
+    }
+
     return {
         "evaluated": n_eval,
-        "result_hit_rate": (res_hits / n_eval) if n_eval else None,
-        "ou25_hit_rate": (ou_hits / n_eval) if n_eval else None,
-        "strong_count": strong_total,
-        "strong_hit_rate": (strong_hits / strong_total) if strong_total else None,
-        "skip_count": skip_total,
+        "analytics": analytics,
         "rows": list(reversed(rows)),
     }
 
@@ -1339,7 +1453,7 @@ def build_detailed_burmese_analysis(
 
 def main() -> None:
     st.title("⚽ Football Prediction Dashboard V8.6")
-    st.caption(f"Model: `{MODEL_VERSION}` • Dampened Elo + Calibrated Dixon-Coles + Odds Value Finder + Auto Backtest")
+    st.caption(f"Model: `{MODEL_VERSION}` • Dampened Elo + Calibrated Dixon-Coles + League Performance Analytics")
 
     with st.sidebar:
         st.header("🔑 API Keys")
@@ -1541,25 +1655,38 @@ def main() -> None:
             st.info("Lineup နှင့် Injury စာရင်း ကြည့်ရန် **Fetch Live Football API** ကို နှိပ်ပါ။")
 
     st.divider()
-    st.subheader("📈 Auto Backtest (Calibrated & Status Filtered)")
-    if backtest["evaluated"] > 0:
-        b1, b2, b3, b4 = st.columns(4)
-        b1.metric("1X2 Hit Rate", f"{backtest['result_hit_rate']*100:.1f}%", f"{backtest['evaluated']} matches")
-        b2.metric("Over/Under 2.5 Hit Rate", f"{backtest['ou25_hit_rate']*100:.1f}%", f"{backtest['evaluated']} matches")
-        strong_hr_str = (
-            f"{backtest['strong_hit_rate']*100:.1f}%"
-            if backtest["strong_hit_rate"] is not None
-            else "—"
-        )
-        b3.metric(
-            f"STRONG (>={min_strong_prob*100:.0f}%) Hit Rate",
-            strong_hr_str,
-            f"{backtest['strong_count']} picks",
-        )
-        b4.metric("SKIP (<55%) Filtered", f"{backtest['skip_count']} matches", "Avoided low-edge")
+    st.subheader("📈 LEAGUE PERFORMANCE ANALYTICS")
+    if backtest.get("evaluated", 0) > 0:
+        ana = backtest["analytics"]
+        a1, a2, a3 = st.columns(3)
+
+        with a1:
+            st.markdown("**1×2 Accuracy Analysis**")
+            st.dataframe(
+                pd.DataFrame([{"Metric": k, "Result": v} for k, v in ana["1x2"].items()]),
+                use_container_width=True,
+                hide_index=True,
+            )
+
+        with a2:
+            st.markdown("**O/U Accuracy Analysis**")
+            st.dataframe(
+                pd.DataFrame([{"Metric": k, "Result": v} for k, v in ana["ou"].items()]),
+                use_container_width=True,
+                hide_index=True,
+            )
+
+        with a3:
+            st.markdown("**Model Quality**")
+            st.dataframe(
+                pd.DataFrame([{"Metric": k, "Result": v} for k, v in ana["quality"].items()]),
+                use_container_width=True,
+                hide_index=True,
+            )
+
         st.dataframe(pd.DataFrame(backtest["rows"]), use_container_width=True, hide_index=True)
     else:
-        st.info("Auto Backtest တွက်ရန် Finished Matches အလုံအလောက် မရှိသေးပါ။")
+        st.info("LEAGUE PERFORMANCE ANALYTICS တွက်ရန် Finished Matches အလုံအလောက် မရှိသေးပါ။")
 
 
 if __name__ == "__main__":
