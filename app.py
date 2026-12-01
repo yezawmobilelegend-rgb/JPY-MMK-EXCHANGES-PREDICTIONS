@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 """Professional Football Prediction Dashboard V9.1
-(+0 to +100 Positive Tax Exact-Hit Counts as 100% Cover + Dynamic Expected-GD & Expected-Total Myanmar Lines)
+(Myanmar Odds Cover % Rule: +0 to +100 => 100%, -10 to -100 => -10% to -100%)
 
 Providers:
 - football-data.org v4: fixtures, recent finished results, standings
@@ -34,7 +34,7 @@ FOOTBALL_DATA_BASE = "https://api.football-data.org/v4"
 ODDS_API_BASE = "https://api.the-odds-api.com/v4"
 LIVE_FOOTBALL_API_BASE = "https://live-football-api.com/api/v1"
 REQUEST_TIMEOUT = 18
-MODEL_VERSION = "elo-dixon-coles-v9.1-plus-tax-100pct"
+MODEL_VERSION = "elo-dixon-coles-v9.1-mm-cover-rule"
 DIXON_COLES_RHO = -0.05
 HOME_ELO_ADVANTAGE = 50.0
 DEFAULT_ATTACK_POWER = 0.65
@@ -732,8 +732,19 @@ def parse_global_odds(event: Optional[Dict[str, Any]], home: str, away: str) -> 
 
 
 # -----------------------------
-# Myanmar Handicap & Goal Total Expected Return from Dixon-Coles Score Matrix & Actual Scores
+# Myanmar Handicap & Goal Total Evaluation (User Custom MM Cover Rule)
+# +0 to +100 => 100% | -10 to -100 => -10% to -100%
 # -----------------------------
+
+
+def _mm_payout_to_accuracy_pct(net_payout_pct: float) -> float:
+    """Convert net Myanmar odds payout percentage (-100 to +100) to accuracy percentage:
+    - Any positive or zero payout (+0 to +100) => 100.0%
+    - Any negative payout (-10 to -100) => exact negative percentage (-10.0% to -100.0%)
+    """
+    if net_payout_pct >= 0.0:
+        return 100.0
+    return clamp(net_payout_pct, -100.0, 0.0)
 
 
 def _single_body_cover_pct(
@@ -742,19 +753,25 @@ def _single_body_cover_pct(
     tax_pct: int,
     fav_picked: bool = True,
 ) -> float:
-    """Return cover percentage (0% to 100%) for a single match given actual margin for favorite.
-    If exact match happens with positive tax (+0 to +100, e.g. +10, +20, +30), treat as 100.0%.
+    """Evaluate single match Myanmar body accuracy percentage under user rule:
+    - Full win (+100 payout) or exact tie with +0..+100 payout => 100%
+    - Exact tie with -10..-90 payout => -10%..-90%
+    - Full loss (-100 payout) => -100%
     """
     if margin_for_fav > goal_line + 1e-6:
-        fav_pct = 100.0
+        fav_net = 100.0
     elif margin_for_fav < goal_line - 1e-6:
-        fav_pct = 0.0
+        fav_net = -100.0
     else:
-        if tax_pct >= 0:
-            fav_pct = 100.0
-        else:
-            fav_pct = 100.0
-    return fav_pct if fav_picked else (100.0 - fav_pct)
+        # Exact push on goal_line:
+        # In Myanmar odds:
+        #   line `1+30` => fav pays 30% (-30), dog wins 30% (+30)
+        #   line `1-30` => fav wins 30% (+30), dog pays 30% (-30)
+        #   line `1=`   => both get 0% (+0)
+        fav_net = float(-tax_pct)
+
+    picked_net = fav_net if fav_picked else (-fav_net)
+    return _mm_payout_to_accuracy_pct(picked_net)
 
 
 def _single_total_cover_pct(
@@ -763,19 +780,19 @@ def _single_total_cover_pct(
     tax_pct: int,
     over_picked: bool = True,
 ) -> float:
-    """Return cover percentage (0% to 100%) for a single match given actual total goals.
-    If exact match happens with positive tax (+0 to +100, e.g. +10, +20, +30), treat as 100.0%.
+    """Evaluate single match Myanmar goal total accuracy percentage under user rule:
+    - +0 to +100 => 100%
+    - -10 to -100 => -10% to -100%
     """
     if actual_total_goals > goal_line + 1e-6:
-        over_pct = 100.0
+        over_net = 100.0
     elif actual_total_goals < goal_line - 1e-6:
-        over_pct = 0.0
+        over_net = -100.0
     else:
-        if tax_pct >= 0:
-            over_pct = 100.0
-        else:
-            over_pct = 100.0
-    return over_pct if over_picked else (100.0 - over_pct)
+        over_net = float(-tax_pct)
+
+    picked_net = over_net if over_picked else (-over_net)
+    return _mm_payout_to_accuracy_pct(picked_net)
 
 
 def evaluate_myanmar_body_from_matrix(
@@ -1527,8 +1544,8 @@ def _fmt_strong_with_mm_cover(
     total: int,
     mm_cover_samples: List[float],
 ) -> str:
-    """Format Strong 1/2/O/U accuracy alongside dynamic Myanmar odds cover %
-    derived from each match's Expected Goal Difference & Expected Total Goals.
+    """Format Strong 1/2/O/U accuracy alongside Myanmar odds cover %
+    where +0..+100 => 100% and -10..-100 => -10%..-100%.
     """
     base_str = _fmt_rate(_safe_rate(hits, total), total)
     if total == 0 or not mm_cover_samples:
@@ -1547,8 +1564,8 @@ def _evaluate_match_dynamic_mm_lines(
     pred_ou_prob: float,
 ) -> Dict[str, Any]:
     """Compute realistic Myanmar Body & Total lines for a historical backtest match
-    using its Expected Goal Difference (expected_gd) and Expected Total Goals (expected_total_goals),
-    and evaluate Myanmar odds cover % (0% - 100%).
+    using Expected Goal Difference and Expected Total Goals, and evaluate exact
+    Myanmar odds accuracy % (+0..+100 => 100%, -10..-100 => -10%..-100%).
     """
     p = pred["probabilities"]
     exp_gd = float(pred.get("expected_gd") or 0.0)
@@ -1569,9 +1586,9 @@ def _evaluate_match_dynamic_mm_lines(
     margin_for_fav = actual_gd if fav_side == "home" else -actual_gd
 
     body_fav_cover = _single_body_cover_pct(margin_for_fav, body_g, body_tax, fav_picked=True)
-    body_dog_cover = 100.0 - body_fav_cover
+    body_dog_cover = _single_body_cover_pct(margin_for_fav, body_g, body_tax, fav_picked=False)
     over_cover = _single_total_cover_pct(actual_tot, tot_g, tot_tax, over_picked=True)
-    under_cover = 100.0 - over_cover
+    under_cover = _single_total_cover_pct(actual_tot, tot_g, tot_tax, over_picked=False)
 
     is_1x2_active = pred_res_prob >= 0.55
     is_ou_active = pred_ou_prob >= 0.55
@@ -1587,7 +1604,7 @@ def _evaluate_match_dynamic_mm_lines(
         elif pred_res == "Away":
             picked_body_cover = body_fav_cover if fav_side == "away" else body_dog_cover
         else:
-            picked_body_cover = 100.0 if hg == ag else 0.0
+            picked_body_cover = 100.0 if hg == ag else -100.0
         covers.append(picked_body_cover)
         tags.append(f"Body[{body_line_str}]: {picked_body_cover:.0f}%")
 
@@ -2068,7 +2085,7 @@ def build_detailed_burmese_analysis(
 
 def main() -> None:
     st.title("⚽ Football Prediction Dashboard V9.1")
-    st.caption(f"Model: `{MODEL_VERSION}` • +0 to +100 Positive Tax Exact-Hit Counts as 100% Cover")
+    st.caption(f"Model: `{MODEL_VERSION}` • MM Cover Rule: +0..+100 => 100% | -10..-100 => -10%..-100%")
 
     with st.sidebar:
         st.header("🔑 API Keys")
@@ -2334,7 +2351,7 @@ def main() -> None:
                 hide_index=True,
             )
 
-        st.caption(f"Strong & Moderate Picks Average 🇲🇲 ကြေးအောင်နှုန်း (+0 to +100 tax = 100%): **{ana.get('summary_mm_cover', '—')}**")
+        st.caption(f"Strong & Moderate Picks Average 🇲🇲 ကြေးအောင်နှုန်း (+0..+100 => 100%, -10..-100 => -10%..-100%): **{ana.get('summary_mm_cover', '—')}**")
         st.dataframe(pd.DataFrame(backtest["rows"]), use_container_width=True, hide_index=True)
     else:
         st.info("LEAGUE PERFORMANCE ANALYTICS တွက်ရန် Finished Matches အလုံအလောက် မရှိသေးပါ။")
