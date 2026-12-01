@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-"""Professional Football Prediction Dashboard V8.7 (League Performance Analytics + UTC Multi-Day Live Football API Lookup) Providers: - football-data.org v4: fixtures, recent finished results, standings - The Odds API v4: multi-region h2h and totals odds (on-demand per match) - Live Football API v1: match injuries, lineups, and match details (on-demand) """
+"""Professional Football Prediction Dashboard V8.8 (League Performance Analytics + UTC Multi-Day Live Football API Lookup) Providers: - football-data.org v4: fixtures, recent finished results, standings - The Odds API v4: multi-region h2h and totals odds (on-demand per match) - Live Football API v1: match injuries, lineups, and match details (on-demand) """
 
 import math
 import re
@@ -15,7 +15,7 @@ import requests
 import streamlit as st
 
 st.set_page_config(
-    page_title="Football Prediction Dashboard V8.7",
+    page_title="Football Prediction Dashboard V8.8",
     page_icon="⚽",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -27,7 +27,7 @@ FOOTBALL_DATA_BASE = "https://api.football-data.org/v4"
 ODDS_API_BASE = "https://api.the-odds-api.com/v4"
 LIVE_FOOTBALL_API_BASE = "https://live-football-api.com/api/v1"
 REQUEST_TIMEOUT = 18
-MODEL_VERSION = "elo-dixon-coles-v8.7-analytics"
+MODEL_VERSION = "elo-dixon-coles-v8.8-gd-xg-accuracy"
 DIXON_COLES_RHO = -0.05
 HOME_ELO_ADVANTAGE = 50.0
 DEFAULT_ATTACK_POWER = 0.65
@@ -951,6 +951,7 @@ def predict_match( home_name: str, away_name: str, kickoff_dt: Optional[datetime
 
     raw_over25 = 0.0
     raw_under25 = 0.0
+    goal_diff_probs = {"Home": 0.0, "Draw": 0.0, "Away": 0.0}
     home_2plus_goals = 0.0
     away_2plus_goals = 0.0
     tight_score_prob = 0.0
@@ -963,6 +964,12 @@ def predict_match( home_name: str, away_name: str, kickoff_dt: Optional[datetime
             score_list.append((score_str, prob))
             if score_str in {"1-1", "1-0", "0-1"}:
                 tight_score_prob += prob
+            if i > j:
+                goal_diff_probs["Home"] += prob
+            elif i == j:
+                goal_diff_probs["Draw"] += prob
+            else:
+                goal_diff_probs["Away"] += prob
             if i + j >= 3:
                 raw_over25 += prob
             else:
@@ -1002,27 +1009,7 @@ def predict_match( home_name: str, away_name: str, kickoff_dt: Optional[datetime
 
     expected_gd = lam_home - lam_away
     expected_total_goals = lam_home + lam_away
-
-    # Confidence for the most likely rounded expected goal difference.
-    gd_distribution: Dict[int, float] = {}
-    total_goals_distribution: Dict[int, float] = {}
-    for i in range(MAX_GOALS):
-        for j in range(MAX_GOALS):
-            cell_prob = float(matrix[i, j])
-            gd_value = i - j
-            total_value = i + j
-            gd_distribution[gd_value] = gd_distribution.get(gd_value, 0.0) + cell_prob
-            total_goals_distribution[total_value] = total_goals_distribution.get(total_value, 0.0) + cell_prob
-
-    predicted_gd = _nearest_int(expected_gd)
-    predicted_total_goals = _nearest_int(expected_total_goals)
-    gd_prediction_probability = gd_distribution.get(predicted_gd, 0.0)
-    # Expected-goals confidence means probability that the final total is
-    # within one goal of the rounded xG target (a practical tolerance).
-    eg_prediction_probability = sum(
-        prob for goals, prob in total_goals_distribution.items()
-        if abs(goals - predicted_total_goals) <= 1
-    )
+    goal_diff_pick, goal_diff_prediction_rate = max(goal_diff_probs.items(), key=lambda item: item[1])
 
     return {
         "home_elo": h_elo,
@@ -1031,10 +1018,9 @@ def predict_match( home_name: str, away_name: str, kickoff_dt: Optional[datetime
         "lam_away": lam_away,
         "expected_gd": expected_gd,
         "expected_total_goals": expected_total_goals,
-        "predicted_goal_difference": predicted_gd,
-        "goal_difference_prediction_rate": gd_prediction_probability,
-        "predicted_total_goals": predicted_total_goals,
-        "expected_goals_prediction_rate": eg_prediction_probability,
+        "goal_diff_probs": goal_diff_probs,
+        "goal_diff_pick": goal_diff_pick,
+        "goal_diff_prediction_rate": goal_diff_prediction_rate,
         "tight_score_prob": tight_score_prob,
         "rest_days_h": rest_days_h,
         "rest_days_a": rest_days_a,
@@ -1051,30 +1037,12 @@ def predict_match( home_name: str, away_name: str, kickoff_dt: Optional[datetime
     }
 
 
-GD_EG_STRONG_THRESHOLD = 0.60
-GD_EG_MODERATE_THRESHOLD = 0.40
-
-
-def _prediction_tier(prob: float) -> str:
-    """Confidence tier for Goal Difference and Expected Goals predictions."""
-    if prob >= GD_EG_STRONG_THRESHOLD:
+def _pick_status_tag(prob: float, min_strong_prob: float = 0.60) -> str:
+    if prob >= 0.60:
         return "STRONG"
-    if prob >= GD_EG_MODERATE_THRESHOLD:
+    if prob >= 0.40:
         return "MODERATE"
-    return "WEAK / SKIP"
-
-
-def _nearest_int(value: float) -> int:
-    """Round halves away from zero for intuitive goal/margin targets."""
-    return int(math.floor(value + 0.5)) if value >= 0 else int(math.ceil(value - 0.5))
-
-
-def _pick_status_tag(prob: float, min_strong_prob: float) -> str:
-    if prob >= min_strong_prob:
-        return "STRONG"
-    if prob >= 0.55:
-        return "MODERATE"
-    return "SKIP"
+    return "WEAK"
 
 
 def _safe_rate(hits: int, total: int) -> Optional[float]:
@@ -1085,6 +1053,43 @@ def _fmt_rate(val: Optional[float], count: int) -> str:
     if val is None or count == 0:
         return "— (0)"
     return f"{val * 100:.1f}% ({count})"
+
+
+def _tier_name(prob: float) -> str:
+    """Requested confidence bands: >=60% Strong, >=40% Moderate, otherwise Weak."""
+    if prob >= 0.60:
+        return "Strong"
+    if prob >= 0.40:
+        return "Moderate"
+    return "Weak"
+
+
+def _status_cell_style(value: Any) -> str:
+    if not isinstance(value, str):
+        return ""
+    text = value.lower()
+    if re.search(r"\bstrong\b", text):
+        return "color: #00c853; font-weight: 700;"
+    if re.search(r"\bmoderate\b", text):
+        return "color: #ffeb3b; font-weight: 700;"
+    if re.search(r"\b(skip|weak)\b", text):
+        return "color: #ff1744; font-weight: 700;"
+    return ""
+
+
+def _style_status_dataframe(frame: pd.DataFrame):
+    """Color every Strong/Moderate/Skip/Weak occurrence in dashboard tables."""
+    return frame.style.applymap(_status_cell_style)
+
+
+def _render_dataframe(frame: pd.DataFrame, **kwargs: Any) -> None:
+    st.dataframe(_style_status_dataframe(frame), **kwargs)
+
+
+def _colorize_status_words(text: str) -> str:
+    colors = {"strong": "#00c853", "moderate": "#ffeb3b", "skip": "#ff1744", "weak": "#ff1744"}
+    pattern = re.compile(r"\b(Strong|Moderate|Skip|Weak)\b", re.IGNORECASE)
+    return pattern.sub(lambda m: f'<span style="color:{colors[m.group(1).lower()]};font-weight:700">{m.group(0)}</span>', text)
 
 
 def run_auto_backtest( finished_matches: List[Dict[str, Any]], attack_power: float = DEFAULT_ATTACK_POWER, eval_last_n: int = 30, min_strong_prob: float = 0.62, calibration_shrink: float = DEFAULT_CALIBRATION_SHRINK, ) -> Dict[str, Any]:
@@ -1139,12 +1144,10 @@ def run_auto_backtest( finished_matches: List[Dict[str, Any]], attack_power: flo
     mod_u_hits = 0
 
     exact_hits = 0
-
-    gd_strong_n = gd_strong_hits = 0
-    gd_moderate_n = gd_moderate_hits = 0
-    eg_strong_n = eg_strong_hits = 0
-    eg_moderate_n = eg_moderate_hits = 0
-
+    gd_tier_n = {"Strong": 0, "Moderate": 0, "Weak": 0}
+    gd_tier_hits = {"Strong": 0, "Moderate": 0, "Weak": 0}
+    xg_tier_n = {"Strong": 0, "Moderate": 0, "Weak": 0}
+    xg_tier_hits = {"Strong": 0, "Moderate": 0, "Weak": 0}
     brier_scores: List[float] = []
     log_losses: List[float] = []
     top_pred_probs: List[float] = []
@@ -1169,33 +1172,16 @@ def run_auto_backtest( finished_matches: List[Dict[str, Any]], attack_power: flo
         hg = int(m["score"]["fullTime"]["home"])
         ag = int(m["score"]["fullTime"]["away"])
         actual_score = f"{hg}-{ag}"
-        actual_goal_difference = hg - ag
-        actual_total_goals = hg + ag
-
-        predicted_gd = int(pred["predicted_goal_difference"])
-        gd_prob = float(pred["goal_difference_prediction_rate"])
-        gd_ok = predicted_gd == actual_goal_difference
-        gd_tier = _prediction_tier(gd_prob)
-        if gd_tier == "STRONG":
-            gd_strong_n += 1
-            gd_strong_hits += int(gd_ok)
-        elif gd_tier == "MODERATE":
-            gd_moderate_n += 1
-            gd_moderate_hits += int(gd_ok)
-
-        predicted_total = int(pred["predicted_total_goals"])
-        eg_prob = float(pred["expected_goals_prediction_rate"])
-        # Backtest hit: actual total is within +/-1 goal of the rounded xG target.
-        eg_ok = abs(actual_total_goals - predicted_total) <= 1
-        eg_tier = _prediction_tier(eg_prob)
-        if eg_tier == "STRONG":
-            eg_strong_n += 1
-            eg_strong_hits += int(eg_ok)
-        elif eg_tier == "MODERATE":
-            eg_moderate_n += 1
-            eg_moderate_hits += int(eg_ok)
 
         actual_res = "Home" if hg > ag else ("Away" if ag > hg else "Draw")
+        gd_pick = pred["goal_diff_pick"]
+        gd_rate = float(pred["goal_diff_prediction_rate"])
+        gd_tier = _tier_name(gd_rate)
+        gd_tier_n[gd_tier] += 1
+        gd_ok = gd_pick == actual_res
+        if gd_ok:
+            gd_tier_hits[gd_tier] += 1
+
         y_vec = [
             1.0 if actual_res == "Home" else 0.0,
             1.0 if actual_res == "Draw" else 0.0,
@@ -1218,7 +1204,7 @@ def run_auto_backtest( finished_matches: List[Dict[str, Any]], attack_power: flo
         if res_ok:
             res_hits += 1
 
-        if pred_res_prob >= min_strong_prob:
+        if pred_res_prob >= 0.60:
             strong_1x2_n += 1
             if res_ok:
                 strong_1x2_hits += 1
@@ -1230,7 +1216,7 @@ def run_auto_backtest( finished_matches: List[Dict[str, Any]], attack_power: flo
                 strong_2_n += 1
                 if res_ok:
                     strong_2_hits += 1
-        elif pred_res_prob >= 0.55:
+        elif pred_res_prob >= 0.40:
             mod_1x2_n += 1
             if res_ok:
                 mod_1x2_hits += 1
@@ -1252,8 +1238,12 @@ def run_auto_backtest( finished_matches: List[Dict[str, Any]], attack_power: flo
         ou_ok = pred_ou == actual_ou
         if ou_ok:
             ou_hits += 1
+        xg_tier = _tier_name(float(pred_ou_prob))
+        xg_tier_n[xg_tier] += 1
+        if ou_ok:
+            xg_tier_hits[xg_tier] += 1
 
-        if pred_ou_prob >= min_strong_prob:
+        if pred_ou_prob >= 0.60:
             strong_ou_n += 1
             if ou_ok:
                 strong_ou_hits += 1
@@ -1265,7 +1255,7 @@ def run_auto_backtest( finished_matches: List[Dict[str, Any]], attack_power: flo
                 strong_u_n += 1
                 if ou_ok:
                     strong_u_hits += 1
-        elif pred_ou_prob >= 0.55:
+        elif pred_ou_prob >= 0.40:
             mod_ou_n += 1
             if ou_ok:
                 mod_ou_hits += 1
@@ -1293,19 +1283,19 @@ def run_auto_backtest( finished_matches: List[Dict[str, Any]], attack_power: flo
 
         best_prob = max(pred_res_prob, pred_ou_prob)
         status_tag = _pick_status_tag(best_prob, min_strong_prob)
-        res_cell = f"SKIP ({pred_res} {pred_res_prob*100:.0f}%)" if pred_res_prob < 0.55 else f"{pred_res} ({pred_res_prob*100:.0f}%)"
-        ou_cell = f"SKIP ({pred_ou} {pred_ou_prob*100:.0f}%)" if pred_ou_prob < 0.55 else f"{pred_ou} ({pred_ou_prob*100:.0f}%)"
+        res_cell = f"{_tier_name(float(pred_res_prob)).upper()} ({pred_res} {pred_res_prob*100:.0f}%)"
+        ou_cell = f"{_tier_name(float(pred_ou_prob)).upper()} ({pred_ou} {pred_ou_prob*100:.0f}%)"
 
         rows.append({
             "Match": f"{h_n} vs {a_n}",
             "Score": actual_score,
             "Status": status_tag,
             "1X2 Pick": res_cell,
-            "1X2": "⏭️" if pred_res_prob < 0.55 else ("✅" if res_ok else "❌"),
+            "Goal Difference": f"{gd_pick} ({gd_rate*100:.1f}% — {gd_tier}) {'✅' if gd_ok else '❌'}",
+            "1X2": "✅" if res_ok else "❌",
             "O/U Pick": ou_cell,
-            "O/U": "⏭️" if pred_ou_prob < 0.55 else ("✅" if ou_ok else "❌"),
-            "Goal Difference": f"{predicted_gd:+d} ({gd_prob*100:.1f}%) [{gd_tier}] {'✅' if gd_ok else '❌'}",
-            "Expected Goals": f"{predicted_total} ±1 ({eg_prob*100:.1f}%) [{eg_tier}] {'✅' if eg_ok else '❌'}",
+            "Expected Goals Rate": f"{pred_ou_prob*100:.1f}% — {xg_tier}",
+            "O/U": "✅" if ou_ok else "❌",
             "Top Score": f"{top_exact} {'✅' if exact_ok else '❌'}",
         })
 
@@ -1326,8 +1316,9 @@ def run_auto_backtest( finished_matches: List[Dict[str, Any]], attack_power: flo
             "Moderate 1×2": _fmt_rate(_safe_rate(mod_1x2_hits, mod_1x2_n), mod_1x2_n),
             "Moderate 1": _fmt_rate(_safe_rate(mod_1_hits, mod_1_n), mod_1_n),
             "Moderate 2": _fmt_rate(_safe_rate(mod_2_hits, mod_2_n), mod_2_n),
-            "Goal Difference Strong Accuracy": _fmt_rate(_safe_rate(gd_strong_hits, gd_strong_n), gd_strong_n),
-            "Goal Difference Moderate Accuracy": _fmt_rate(_safe_rate(gd_moderate_hits, gd_moderate_n), gd_moderate_n),
+            "Strong Goal Difference Accuracy Rate": _fmt_rate(_safe_rate(gd_tier_hits["Strong"], gd_tier_n["Strong"]), gd_tier_n["Strong"]),
+            "Moderate Goal Difference Accuracy Rate": _fmt_rate(_safe_rate(gd_tier_hits["Moderate"], gd_tier_n["Moderate"]), gd_tier_n["Moderate"]),
+            "Weak Goal Difference Accuracy Rate": _fmt_rate(_safe_rate(gd_tier_hits["Weak"], gd_tier_n["Weak"]), gd_tier_n["Weak"]),
         },
         "ou": {
             "Overall O/U Hit Rate": _fmt_rate(_safe_rate(ou_hits, n_eval), n_eval),
@@ -1337,8 +1328,9 @@ def run_auto_backtest( finished_matches: List[Dict[str, Any]], attack_power: flo
             "Moderate O/U": _fmt_rate(_safe_rate(mod_ou_hits, mod_ou_n), mod_ou_n),
             "Moderate O": _fmt_rate(_safe_rate(mod_o_hits, mod_o_n), mod_o_n),
             "Moderate U": _fmt_rate(_safe_rate(mod_u_hits, mod_u_n), mod_u_n),
-            "Expected Goals Strong Accuracy (±1 goal)": _fmt_rate(_safe_rate(eg_strong_hits, eg_strong_n), eg_strong_n),
-            "Expected Goals Moderate Accuracy (±1 goal)": _fmt_rate(_safe_rate(eg_moderate_hits, eg_moderate_n), eg_moderate_n),
+            "Strong Expected Goals Accuracy Rate": _fmt_rate(_safe_rate(xg_tier_hits["Strong"], xg_tier_n["Strong"]), xg_tier_n["Strong"]),
+            "Moderate Expected Goals Accuracy Rate": _fmt_rate(_safe_rate(xg_tier_hits["Moderate"], xg_tier_n["Moderate"]), xg_tier_n["Moderate"]),
+            "Weak Expected Goals Accuracy Rate": _fmt_rate(_safe_rate(xg_tier_hits["Weak"], xg_tier_n["Weak"]), xg_tier_n["Weak"]),
         },
         "quality": {
             "Exact Score Accuracy": _fmt_rate(_safe_rate(exact_hits, n_eval), n_eval),
@@ -1364,12 +1356,13 @@ def run_auto_backtest( finished_matches: List[Dict[str, Any]], attack_power: flo
 # -----------------------------
 
 
-def _confidence_tier(prob: float, min_strong_prob: float) -> str:
-    if prob >= min_strong_prob:
+def _confidence_tier(prob: float, min_strong_prob: float = 0.60) -> str:
+    tier = _tier_name(prob).upper()
+    if tier == "STRONG":
         return "STRONG PICK (ခိုင်မာသော ရွေးချယ်မှု)"
-    if prob >= 0.55:
+    if tier == "MODERATE":
         return "MODERATE / CAUTION (သတိထား ရွေးချယ်ရန်)"
-    return "NO BET / SKIP (ဖြစ်နိုင်ခြေနည်း — ကျော်သင့်သည်)"
+    return "NO BET / WEAK / SKIP (ဖြစ်နိုင်ခြေနည်း — ကျော်သင့်သည်)"
 
 
 def _pick_score(prob: float, vb: Optional[Dict[str, Any]], odds_fetched: bool, min_strong_prob: float) -> float:
@@ -1471,12 +1464,11 @@ def build_detailed_burmese_analysis( home_name: str, away_name: str, model: Dict
     lines.append(
         f" * {home_name} က ၂ ဂိုးပြတ်နိုင်ခြေ **{home_2p:.1f}%** ရှိပြီး {away_name} က ၂ ဂိုးပြတ်နိုင်ခြေ **{away_2p:.1f}%** ရှိပါသည်။"
     )
-    gd_rate = float(model.get("goal_difference_prediction_rate", 0.0))
-    gd_tier = _prediction_tier(gd_rate)
-    gd_target = int(model.get("predicted_goal_difference", _nearest_int(gd)))
-    gd_pick = f"{home_name} +{gd_target}" if gd_target > 0 else (f"{away_name} +{abs(gd_target)}" if gd_target < 0 else "ဂိုးကွာခြားမှု 0 (သရေ)")
+    gd_rate = float(model.get("goal_diff_prediction_rate", 0.0))
+    gd_pick = model.get("goal_diff_pick", "Draw")
+    gd_label = {"Home": f"{home_name} ဘက်", "Draw": "သရေ", "Away": f"{away_name} ဘက်"}.get(gd_pick, str(gd_pick))
     lines.append(
-        f" * **Goal Difference Prediction Rate:** {gd_pick} — **{gd_rate*100:.1f}% [{gd_tier}]**"
+        f" * **Goal Difference Prediction Rate:** {gd_label} — **{gd_rate*100:.1f}% ({_tier_name(gd_rate)})**။"
     )
 
     h_vb = vb_by_key.get("home")
@@ -1520,11 +1512,8 @@ def build_detailed_burmese_analysis( home_name: str, away_name: str, model: Dict
         f" * **ဂိုးပေါင်းရွေးချယ်မှု အောက်ခြေမှတ်ချက် — ရွေးချယ်လို့ အကောင်းဆုံးမှာ {best_ou_label} "
         f"(Model {best_ou_prob*100:.1f}%{ou_extra}) — {ou_tier} ဖြစ်ပါသည်။**"
     )
-    eg_rate = float(model.get("expected_goals_prediction_rate", 0.0))
-    eg_tier = _prediction_tier(eg_rate)
-    eg_target = int(model.get("predicted_total_goals", _nearest_int(total_xg)))
     lines.append(
-        f" * **Expected Goals Prediction Rate:** {eg_target} ဂိုး (±1 ဂိုးအတွင်း) — **{eg_rate*100:.1f}% [{eg_tier}]**"
+        f" * **Expected Goals Prediction Rate:** {best_ou_label} — **{best_ou_prob*100:.1f}% ({_tier_name(float(best_ou_prob))})**။"
     )
 
     lines.append("")
@@ -1569,7 +1558,7 @@ def build_detailed_burmese_analysis( home_name: str, away_name: str, model: Dict
 
 
 def main() -> None:
-    st.title("⚽ Football Prediction Dashboard V8.7")
+    st.title("⚽ Football Prediction Dashboard V8.8")
     st.caption(f"Model: `{MODEL_VERSION}` • Dampened Elo + Calibrated Dixon-Coles + League Performance Analytics")
 
     with st.sidebar:
@@ -1731,37 +1720,13 @@ def main() -> None:
     m3.metric(f"{away_name} Win", f"{p['away_win']*100:.1f}%", f"Elo {model['away_elo']:.0f}")
     m4.metric("Over 2.5 Goals", f"{p['over25']*100:.1f}%", f"xG {model['expected_total_goals']:.2f}")
     m5.metric("Under 2.5 Goals", f"{p['under25']*100:.1f}%", f"Exp GD {model['expected_gd']:+.2f}")
-
-    gd_rate = float(model["goal_difference_prediction_rate"])
-    gd_tier = _prediction_tier(gd_rate)
-    gd_target = int(model["predicted_goal_difference"])
-    gd_label = (
-        f"{home_name} +{gd_target}" if gd_target > 0
-        else (f"{away_name} +{abs(gd_target)}" if gd_target < 0 else "Draw (0)")
+    gd_pick = model["goal_diff_pick"]
+    gd_name = {"Home": home_name, "Draw": "Draw", "Away": away_name}.get(gd_pick, gd_pick)
+    prediction_rate_caption = (
+        f"Goal Difference Prediction Rate: **{gd_name} — {model['goal_diff_prediction_rate']*100:.1f}% ({_tier_name(model['goal_diff_prediction_rate'])})**"
+        f" | Expected Goals Prediction Rate: **{max(p['over25'], p['under25'])*100:.1f}% ({_tier_name(max(p['over25'], p['under25']))})**"
     )
-    eg_rate = float(model["expected_goals_prediction_rate"])
-    eg_tier = _prediction_tier(eg_rate)
-    eg_target = int(model["predicted_total_goals"])
-
-    gd_col, eg_col = st.columns(2)
-    with gd_col:
-        st.markdown("#### Goal Difference Prediction Rate")
-        st.metric(gd_label, f"{gd_rate*100:.1f}%", f"Predicted margin: {gd_target:+d}")
-        if gd_tier == "STRONG":
-            st.success("STRONG — အားကောင်း")
-        elif gd_tier == "MODERATE":
-            st.warning("MODERATE — အလယ်အလတ်")
-        else:
-            st.error("WEAK / SKIP — မရွေးချယ်သင့်")
-    with eg_col:
-        st.markdown("#### Expected Goals Prediction Rate")
-        st.metric(f"{eg_target} Goals (±1)", f"{eg_rate*100:.1f}%", f"Expected xG: {model['expected_total_goals']:.2f}")
-        if eg_tier == "STRONG":
-            st.success("STRONG — အားကောင်း")
-        elif eg_tier == "MODERATE":
-            st.warning("MODERATE — အလယ်အလတ်")
-        else:
-            st.error("WEAK / SKIP — မရွေးချယ်သင့်")
+    st.markdown(_colorize_status_words(prediction_rate_caption), unsafe_allow_html=True)
 
     analysis_md = build_detailed_burmese_analysis(
         home_name=home_name,
@@ -1774,7 +1739,7 @@ def main() -> None:
         live_fetched=live_fetched,
         min_strong_prob=min_strong_prob,
     )
-    st.markdown(analysis_md)
+    st.markdown(_colorize_status_words(analysis_md), unsafe_allow_html=True)
 
     st.divider()
 
@@ -1786,7 +1751,7 @@ def main() -> None:
             for col in ("Model probability", "No-vig market probability", "Edge", "Expected value"):
                 df_vb[col] = df_vb[col].apply(lambda v: f"{v*100:+.1f}%" if pd.notna(v) else "—")
             df_vb["Best odds"] = df_vb["Best odds"].apply(lambda v: f"{v:.2f}")
-            st.dataframe(df_vb, use_container_width=True, hide_index=True)
+            _render_dataframe(df_vb, use_container_width=True, hide_index=True)
         else:
             st.info("Value Bet table ကြည့်ရန် **Fetch Odds API** ကို နှိပ်ပါ။")
 
@@ -1794,7 +1759,7 @@ def main() -> None:
         df_scores = pd.DataFrame(
             [{"Score": sc, "Probability": f"{pr*100:.1f}%"} for sc, pr in model["top_scores"]]
         )
-        st.dataframe(df_scores, use_container_width=True, hide_index=True)
+        _render_dataframe(df_scores, use_container_width=True, hide_index=True)
 
     with c_right:
         st.subheader("🩺 Lineups & Injury List")
@@ -1820,7 +1785,7 @@ def main() -> None:
 
         with a1:
             st.markdown("**1×2 Accuracy Analysis**")
-            st.dataframe(
+            _render_dataframe(
                 pd.DataFrame([{"Metric": k, "Result": v} for k, v in ana["1x2"].items()]),
                 use_container_width=True,
                 hide_index=True,
@@ -1828,7 +1793,7 @@ def main() -> None:
 
         with a2:
             st.markdown("**O/U Accuracy Analysis**")
-            st.dataframe(
+            _render_dataframe(
                 pd.DataFrame([{"Metric": k, "Result": v} for k, v in ana["ou"].items()]),
                 use_container_width=True,
                 hide_index=True,
@@ -1836,13 +1801,13 @@ def main() -> None:
 
         with a3:
             st.markdown("**Model Quality**")
-            st.dataframe(
+            _render_dataframe(
                 pd.DataFrame([{"Metric": k, "Result": v} for k, v in ana["quality"].items()]),
                 use_container_width=True,
                 hide_index=True,
             )
 
-        st.dataframe(pd.DataFrame(backtest["rows"]), use_container_width=True, hide_index=True)
+        _render_dataframe(pd.DataFrame(backtest["rows"]), use_container_width=True, hide_index=True)
     else:
         st.info("LEAGUE PERFORMANCE ANALYTICS တွက်ရန် Finished Matches အလုံအလောက် မရှိသေးပါ။")
 
