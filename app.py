@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-"""Professional Football Prediction Dashboard V9.0
-(Dynamic Expected-GD & Expected-Total Myanmar Line Modeling in Backtest + Live Odds)
+"""Professional Football Prediction Dashboard V9.1
+(+0 to +100 Positive Tax Exact-Hit Counts as 100% Cover + Dynamic Expected-GD & Expected-Total Myanmar Lines)
 
 Providers:
 - football-data.org v4: fixtures, recent finished results, standings
@@ -22,7 +22,7 @@ import requests
 import streamlit as st
 
 st.set_page_config(
-    page_title="Football Prediction Dashboard V9.0",
+    page_title="Football Prediction Dashboard V9.1",
     page_icon="⚽",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -34,7 +34,7 @@ FOOTBALL_DATA_BASE = "https://api.football-data.org/v4"
 ODDS_API_BASE = "https://api.the-odds-api.com/v4"
 LIVE_FOOTBALL_API_BASE = "https://live-football-api.com/api/v1"
 REQUEST_TIMEOUT = 18
-MODEL_VERSION = "elo-dixon-coles-v9.0-dynamic-mm-backtest"
+MODEL_VERSION = "elo-dixon-coles-v9.1-plus-tax-100pct"
 DIXON_COLES_RHO = -0.05
 HOME_ELO_ADVANTAGE = 50.0
 DEFAULT_ATTACK_POWER = 0.65
@@ -517,7 +517,6 @@ def _model_derived_myanmar_body_line(
         abs_gd = abs(expected_gd)
         prob_edge = clamp(away_prob - home_prob, -0.50, 0.50)
 
-    # Blend expected GD with win-probability advantage to approximate market spread
     market_equiv_asian = clamp(abs_gd * 0.72 + max(0.0, prob_edge) * 1.15, 0.0, 3.25)
     line_str, goal_line, tax_pct = _asian_to_myanmar_line(market_equiv_asian, 0.50)
     return fav_side, line_str, goal_line, tax_pct
@@ -743,21 +742,18 @@ def _single_body_cover_pct(
     tax_pct: int,
     fav_picked: bool = True,
 ) -> float:
-    """Return exact cover percentage (0% to 100%) for a single match given actual margin for favorite.
-    Full win = 100%, exact match with +tax => (100 - tax)%, exact match with -tax => 100%,
-    exact match with 0 tax => 50%, full loss = 0%.
+    """Return cover percentage (0% to 100%) for a single match given actual margin for favorite.
+    If exact match happens with positive tax (+0 to +100, e.g. +10, +20, +30), treat as 100.0%.
     """
     if margin_for_fav > goal_line + 1e-6:
         fav_pct = 100.0
     elif margin_for_fav < goal_line - 1e-6:
         fav_pct = 0.0
     else:
-        if tax_pct > 0:
-            fav_pct = clamp(100.0 - tax_pct, 0.0, 100.0)
-        elif tax_pct < 0:
+        if tax_pct >= 0:
             fav_pct = 100.0
         else:
-            fav_pct = 50.0
+            fav_pct = 100.0
     return fav_pct if fav_picked else (100.0 - fav_pct)
 
 
@@ -767,18 +763,18 @@ def _single_total_cover_pct(
     tax_pct: int,
     over_picked: bool = True,
 ) -> float:
-    """Return exact cover percentage (0% to 100%) for a single match given actual total goals."""
+    """Return cover percentage (0% to 100%) for a single match given actual total goals.
+    If exact match happens with positive tax (+0 to +100, e.g. +10, +20, +30), treat as 100.0%.
+    """
     if actual_total_goals > goal_line + 1e-6:
         over_pct = 100.0
     elif actual_total_goals < goal_line - 1e-6:
         over_pct = 0.0
     else:
-        if tax_pct > 0:
-            over_pct = clamp(100.0 - tax_pct, 0.0, 100.0)
-        elif tax_pct < 0:
+        if tax_pct >= 0:
             over_pct = 100.0
         else:
-            over_pct = 50.0
+            over_pct = 100.0
     return over_pct if over_picked else (100.0 - over_pct)
 
 
@@ -1552,7 +1548,7 @@ def _evaluate_match_dynamic_mm_lines(
 ) -> Dict[str, Any]:
     """Compute realistic Myanmar Body & Total lines for a historical backtest match
     using its Expected Goal Difference (expected_gd) and Expected Total Goals (expected_total_goals),
-    and evaluate exact Myanmar odds cover % (0% - 100%).
+    and evaluate Myanmar odds cover % (0% - 100%).
     """
     p = pred["probabilities"]
     exp_gd = float(pred.get("expected_gd") or 0.0)
@@ -2071,8 +2067,8 @@ def build_detailed_burmese_analysis(
 
 
 def main() -> None:
-    st.title("⚽ Football Prediction Dashboard V9.0")
-    st.caption(f"Model: `{MODEL_VERSION}` • Dynamic Expected-GD & Expected-Total Myanmar Lines in Backtest")
+    st.title("⚽ Football Prediction Dashboard V9.1")
+    st.caption(f"Model: `{MODEL_VERSION}` • +0 to +100 Positive Tax Exact-Hit Counts as 100% Cover")
 
     with st.sidebar:
         st.header("🔑 API Keys")
@@ -2338,7 +2334,7 @@ def main() -> None:
                 hide_index=True,
             )
 
-        st.caption(f"Strong & Moderate Picks Average 🇲🇲 ကြေးအောင်နှုန်း (Dynamic Exp-GD & Exp-Total): **{ana.get('summary_mm_cover', '—')}**")
+        st.caption(f"Strong & Moderate Picks Average 🇲🇲 ကြေးအောင်နှုန်း (+0 to +100 tax = 100%): **{ana.get('summary_mm_cover', '—')}**")
         st.dataframe(pd.DataFrame(backtest["rows"]), use_container_width=True, hide_index=True)
     else:
         st.info("LEAGUE PERFORMANCE ANALYTICS တွက်ရန် Finished Matches အလုံအလောက် မရှိသေးပါ။")
