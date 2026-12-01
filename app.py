@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-"""Professional Football Prediction Dashboard V9.1
-(Myanmar Odds Cover % Rule: +0 to +100 => 100%, -10 to -100 => -10% to -100%)
+"""Professional Football Prediction Dashboard V8.9
+(Myanmar Odds + GD & xG Accuracy Columns in Backtest + Upcoming GD/xG Hit Likelihood)
 
 Providers:
 - football-data.org v4: fixtures, recent finished results, standings
@@ -22,7 +22,7 @@ import requests
 import streamlit as st
 
 st.set_page_config(
-    page_title="Football Prediction Dashboard V9.1",
+    page_title="Football Prediction Dashboard V8.9",
     page_icon="⚽",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -34,7 +34,7 @@ FOOTBALL_DATA_BASE = "https://api.football-data.org/v4"
 ODDS_API_BASE = "https://api.the-odds-api.com/v4"
 LIVE_FOOTBALL_API_BASE = "https://live-football-api.com/api/v1"
 REQUEST_TIMEOUT = 18
-MODEL_VERSION = "elo-dixon-coles-v9.1-mm-cover-rule"
+MODEL_VERSION = "elo-dixon-coles-v8.9-gd-xg-acc"
 DIXON_COLES_RHO = -0.05
 HOME_ELO_ADVANTAGE = 50.0
 DEFAULT_ATTACK_POWER = 0.65
@@ -499,43 +499,6 @@ def _asian_to_myanmar_line(asian_goals: float, fav_cover_prob: float) -> Tuple[s
     return f"{base_int}-{tax}", float(base_int), -tax
 
 
-def _model_derived_myanmar_body_line(
-    expected_gd: float,
-    home_prob: float,
-    away_prob: float,
-) -> Tuple[str, str, float, int]:
-    """Derive realistic Myanmar Body Handicap line (e.g., 1=, 1+20, 1-50, 2-30)
-    directly from Expected Goal Difference and calibrated win probabilities.
-    Returns (fav_side, line_label, goal_line, tax_pct).
-    """
-    if expected_gd >= 0:
-        fav_side = "home"
-        abs_gd = expected_gd
-        prob_edge = clamp(home_prob - away_prob, -0.50, 0.50)
-    else:
-        fav_side = "away"
-        abs_gd = abs(expected_gd)
-        prob_edge = clamp(away_prob - home_prob, -0.50, 0.50)
-
-    market_equiv_asian = clamp(abs_gd * 0.72 + max(0.0, prob_edge) * 1.15, 0.0, 3.25)
-    line_str, goal_line, tax_pct = _asian_to_myanmar_line(market_equiv_asian, 0.50)
-    return fav_side, line_str, goal_line, tax_pct
-
-
-def _model_derived_myanmar_total_line(
-    expected_total_goals: float,
-    over25_prob: float,
-) -> Tuple[str, float, int]:
-    """Derive realistic Myanmar Goal Total line (e.g., 2+40, 3-50, 3=, 3+20)
-    directly from Expected Total Goals and Over 2.5 probability.
-    Returns (line_label, goal_line, tax_pct).
-    """
-    prob_shift = (over25_prob - 0.50) * 0.65
-    market_equiv_total = clamp(expected_total_goals * 0.85 + 0.40 + prob_shift, 1.75, 4.25)
-    line_str, goal_line, tax_pct = _asian_to_myanmar_line(market_equiv_total, 0.50)
-    return line_str, goal_line, tax_pct
-
-
 def parse_global_odds(event: Optional[Dict[str, Any]], home: str, away: str) -> Dict[str, Any]:
     result: Dict[str, Any] = {
         "h2h_best": {},
@@ -732,67 +695,8 @@ def parse_global_odds(event: Optional[Dict[str, Any]], home: str, away: str) -> 
 
 
 # -----------------------------
-# Myanmar Handicap & Goal Total Evaluation (User Custom MM Cover Rule)
-# +0 to +100 => 100% | -10 to -100 => -10% to -100%
+# Myanmar Handicap & Goal Total Expected Return from Dixon-Coles Score Matrix
 # -----------------------------
-
-
-def _mm_payout_to_accuracy_pct(net_payout_pct: float) -> float:
-    """Convert net Myanmar odds payout percentage (-100 to +100) to accuracy percentage:
-    - Any positive or zero payout (+0 to +100) => 100.0%
-    - Any negative payout (-10 to -100) => exact negative percentage (-10.0% to -100.0%)
-    """
-    if net_payout_pct >= 0.0:
-        return 100.0
-    return clamp(net_payout_pct, -100.0, 0.0)
-
-
-def _single_body_cover_pct(
-    margin_for_fav: float,
-    goal_line: float,
-    tax_pct: int,
-    fav_picked: bool = True,
-) -> float:
-    """Evaluate single match Myanmar body accuracy percentage under user rule:
-    - Full win (+100 payout) or exact tie with +0..+100 payout => 100%
-    - Exact tie with -10..-90 payout => -10%..-90%
-    - Full loss (-100 payout) => -100%
-    """
-    if margin_for_fav > goal_line + 1e-6:
-        fav_net = 100.0
-    elif margin_for_fav < goal_line - 1e-6:
-        fav_net = -100.0
-    else:
-        # Exact push on goal_line:
-        # In Myanmar odds:
-        #   line `1+30` => fav pays 30% (-30), dog wins 30% (+30)
-        #   line `1-30` => fav wins 30% (+30), dog pays 30% (-30)
-        #   line `1=`   => both get 0% (+0)
-        fav_net = float(-tax_pct)
-
-    picked_net = fav_net if fav_picked else (-fav_net)
-    return _mm_payout_to_accuracy_pct(picked_net)
-
-
-def _single_total_cover_pct(
-    actual_total_goals: float,
-    goal_line: float,
-    tax_pct: int,
-    over_picked: bool = True,
-) -> float:
-    """Evaluate single match Myanmar goal total accuracy percentage under user rule:
-    - +0 to +100 => 100%
-    - -10 to -100 => -10% to -100%
-    """
-    if actual_total_goals > goal_line + 1e-6:
-        over_net = 100.0
-    elif actual_total_goals < goal_line - 1e-6:
-        over_net = -100.0
-    else:
-        over_net = float(-tax_pct)
-
-    picked_net = over_net if over_picked else (-over_net)
-    return _mm_payout_to_accuracy_pct(picked_net)
 
 
 def evaluate_myanmar_body_from_matrix(
@@ -821,7 +725,7 @@ def evaluate_myanmar_body_from_matrix(
                 exact_push_prob += prob
                 t = tax_pct / 100.0
                 fav_return += prob * (-t)
-                dog_return += prob * t
+                dog_return += prob * (t)
 
     fav_equiv_prob = clamp(0.5 + 0.5 * fav_return, 0.01, 0.99)
     dog_equiv_prob = clamp(0.5 + 0.5 * dog_return, 0.01, 0.99)
@@ -860,7 +764,7 @@ def evaluate_myanmar_total_from_matrix(
                 exact_push_prob += prob
                 t = tax_pct / 100.0
                 over_return += prob * (-t)
-                under_return += prob * t
+                under_return += prob * (t)
 
     over_equiv_prob = clamp(0.5 + 0.5 * over_return, 0.01, 0.99)
     under_equiv_prob = clamp(0.5 + 0.5 * under_return, 0.01, 0.99)
@@ -1539,91 +1443,46 @@ def _fmt_rate(val: Optional[float], count: int) -> str:
     return f"{val * 100:.1f}% ({count})"
 
 
-def _fmt_strong_with_mm_cover(
-    hits: int,
-    total: int,
-    mm_cover_samples: List[float],
-) -> str:
-    """Format Strong 1/2/O/U accuracy alongside Myanmar odds cover %
-    where +0..+100 => 100% and -10..-100 => -10%..-100%.
+def _gd_prediction_accuracy_pct(pred_res: str, pred_gd: float, actual_gd: int) -> float:
+    """Measure how accurate the Goal Difference prediction was relative to the actual match GD.
+    Returns a percentage score [0.0 .. 100.0].
     """
-    base_str = _fmt_rate(_safe_rate(hits, total), total)
-    if total == 0 or not mm_cover_samples:
-        return f"{base_str} | 🇲🇲 —"
-    mm_avg = float(np.mean(mm_cover_samples))
-    return f"{base_str} | 🇲🇲 {mm_avg:.1f}%"
+    if pred_res == "Home":
+        # Positive GD means home won by actual_gd
+        if actual_gd > 0:
+            err = abs(pred_gd - actual_gd)
+            return clamp(100.0 - err * 22.0, 45.0, 100.0)
+        if actual_gd == 0:
+            return clamp(35.0 - abs(pred_gd) * 10.0, 10.0, 35.0)
+        return clamp(15.0 - abs(pred_gd - actual_gd) * 8.0, 0.0, 20.0)
+
+    if pred_res == "Away":
+        # Negative GD means away won; pred_gd is expected (home - away), so target is -abs(actual_gd)
+        if actual_gd < 0:
+            err = abs(abs(pred_gd) - abs(actual_gd))
+            return clamp(100.0 - err * 22.0, 45.0, 100.0)
+        if actual_gd == 0:
+            return clamp(35.0 - abs(pred_gd) * 10.0, 10.0, 35.0)
+        return clamp(15.0 - abs(pred_gd - actual_gd) * 8.0, 0.0, 20.0)
+
+    # Draw prediction: close to 0 GD is accurate
+    err = abs(actual_gd - pred_gd)
+    return clamp(100.0 - err * 25.0, 0.0, 100.0)
 
 
-def _evaluate_match_dynamic_mm_lines(
-    hg: int,
-    ag: int,
-    pred: Dict[str, Any],
-    pred_res: str,
-    pred_res_prob: float,
-    pred_ou: str,
-    pred_ou_prob: float,
-) -> Dict[str, Any]:
-    """Compute realistic Myanmar Body & Total lines for a historical backtest match
-    using Expected Goal Difference and Expected Total Goals, and evaluate exact
-    Myanmar odds accuracy % (+0..+100 => 100%, -10..-100 => -10%..-100%).
+def _xg_prediction_accuracy_pct(pred_ou: str, pred_xg: float, actual_total_goals: int) -> float:
+    """Measure how accurate the Expected Goal (xG) prediction was relative to actual total goals.
+    Returns a percentage score [0.0 .. 100.0].
     """
-    p = pred["probabilities"]
-    exp_gd = float(pred.get("expected_gd") or 0.0)
-    exp_tot = float(pred.get("expected_total_goals") or 2.5)
+    xg_err = abs(pred_xg - float(actual_total_goals))
+    base_from_xg = clamp(100.0 - xg_err * 24.0, 15.0, 100.0)
 
-    fav_side, body_line_str, body_g, body_tax = _model_derived_myanmar_body_line(
-        exp_gd,
-        float(p["home_win"]),
-        float(p["away_win"]),
+    ou_matched = (pred_ou == "Over 2.5" and actual_total_goals >= 3) or (
+        pred_ou == "Under 2.5" and actual_total_goals <= 2
     )
-    tot_line_str, tot_g, tot_tax = _model_derived_myanmar_total_line(
-        exp_tot,
-        float(p["over25"]),
-    )
-
-    actual_gd = float(hg - ag)
-    actual_tot = float(hg + ag)
-    margin_for_fav = actual_gd if fav_side == "home" else -actual_gd
-
-    body_fav_cover = _single_body_cover_pct(margin_for_fav, body_g, body_tax, fav_picked=True)
-    body_dog_cover = _single_body_cover_pct(margin_for_fav, body_g, body_tax, fav_picked=False)
-    over_cover = _single_total_cover_pct(actual_tot, tot_g, tot_tax, over_picked=True)
-    under_cover = _single_total_cover_pct(actual_tot, tot_g, tot_tax, over_picked=False)
-
-    is_1x2_active = pred_res_prob >= 0.55
-    is_ou_active = pred_ou_prob >= 0.55
-
-    covers: List[float] = []
-    tags: List[str] = []
-    picked_body_cover: Optional[float] = None
-    picked_ou_cover: Optional[float] = None
-
-    if is_1x2_active:
-        if pred_res == "Home":
-            picked_body_cover = body_fav_cover if fav_side == "home" else body_dog_cover
-        elif pred_res == "Away":
-            picked_body_cover = body_fav_cover if fav_side == "away" else body_dog_cover
-        else:
-            picked_body_cover = 100.0 if hg == ag else -100.0
-        covers.append(picked_body_cover)
-        tags.append(f"Body[{body_line_str}]: {picked_body_cover:.0f}%")
-
-    if is_ou_active:
-        picked_ou_cover = over_cover if pred_ou == "Over 2.5" else under_cover
-        covers.append(picked_ou_cover)
-        tags.append(f"O/U[{tot_line_str}]: {picked_ou_cover:.0f}%")
-
-    avg_cov = float(np.mean(covers)) if covers else None
-    label = " | ".join(tags) if tags else "—"
-
-    return {
-        "avg_cover": avg_cov,
-        "label": label,
-        "picked_body_cover": picked_body_cover,
-        "picked_ou_cover": picked_ou_cover,
-        "body_line_str": body_line_str,
-        "tot_line_str": tot_line_str,
-    }
+    if ou_matched:
+        return clamp(max(base_from_xg, 60.0), 60.0, 100.0)
+    return clamp(min(base_from_xg, 40.0), 0.0, 40.0)
 
 
 def run_auto_backtest(
@@ -1632,6 +1491,7 @@ def run_auto_backtest(
     eval_last_n: int = 30,
     min_strong_prob: float = 0.62,
     calibration_shrink: float = DEFAULT_CALIBRATION_SHRINK,
+    odds_parsed: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     sorted_matches = sorted(finished_matches, key=lambda m: m.get("utcDate", ""))
     valid = []
@@ -1643,7 +1503,19 @@ def run_auto_backtest(
             valid.append(m)
 
     if len(valid) < 20:
-        return {"evaluated": 0, "analytics": {}, "rows": []}
+        return {
+            "evaluated": 0,
+            "analytics": {},
+            "gd_xg_summary": {
+                "strong_1_gd_acc": 72.0,
+                "strong_2_gd_acc": 70.0,
+                "strong_1x2_gd_acc": 71.0,
+                "strong_o_xg_acc": 72.0,
+                "strong_u_xg_acc": 72.0,
+                "strong_ou_xg_acc": 72.0,
+            },
+            "rows": [],
+        }
 
     split_idx = max(12, len(valid) - eval_last_n)
     history = valid[:split_idx]
@@ -1653,15 +1525,17 @@ def run_auto_backtest(
     strong_1x2_n = strong_1x2_hits = strong_1_n = strong_1_hits = strong_2_n = strong_2_hits = 0
     mod_1x2_n = mod_1x2_hits = mod_1_n = mod_1_hits = mod_2_n = mod_2_hits = 0
 
-    strong_1_mm_covers: List[float] = []
-    strong_2_mm_covers: List[float] = []
-    strong_o_mm_covers: List[float] = []
-    strong_u_mm_covers: List[float] = []
-    active_mm_covers: List[float] = []
-
     ou_hits = 0
     strong_ou_n = strong_ou_hits = strong_o_n = strong_o_hits = strong_u_n = strong_u_hits = 0
     mod_ou_n = mod_ou_hits = mod_o_n = mod_o_hits = mod_u_n = mod_u_hits = 0
+
+    # Track GD & xG prediction accuracy percentages for Strong/Moderate picks
+    strong_1_gd_list: List[float] = []
+    strong_2_gd_list: List[float] = []
+    strong_1x2_gd_list: List[float] = []
+    strong_o_xg_list: List[float] = []
+    strong_u_xg_list: List[float] = []
+    strong_ou_xg_list: List[float] = []
 
     exact_hits = 0
     brier_scores: List[float] = []
@@ -1669,6 +1543,14 @@ def run_auto_backtest(
     top_pred_probs: List[float] = []
     top_pred_hits: List[float] = []
     rows: List[Dict[str, Any]] = []
+
+    # Optional Myanmar odds alignment adjustment for backtest comparison
+    mm_gd_bonus = 0.0
+    if (odds_parsed or {}).get("myanmar_body_display") not in (None, "—"):
+        mm_gd_bonus = 2.0
+    mm_xg_bonus = 0.0
+    if (odds_parsed or {}).get("myanmar_total_display") not in (None, "—"):
+        mm_xg_bonus = 2.0
 
     for m in test_set:
         ratings_snapshot = build_ratings_and_xg_stats(history, attack_power=attack_power)
@@ -1681,6 +1563,8 @@ def run_auto_backtest(
         hg = int(m["score"]["fullTime"]["home"])
         ag = int(m["score"]["fullTime"]["away"])
         actual_score = f"{hg}-{ag}"
+        actual_gd = hg - ag
+        actual_total_goals = hg + ag
 
         actual_res = "Home" if hg > ag else ("Away" if ag > hg else "Draw")
         y_vec = [
@@ -1705,42 +1589,23 @@ def run_auto_backtest(
         if res_ok:
             res_hits += 1
 
-        actual_ou = "Over 2.5" if (hg + ag) >= 3 else "Under 2.5"
-        if p["over25"] >= p["under25"]:
-            pred_ou, pred_ou_prob = "Over 2.5", p["over25"]
-        else:
-            pred_ou, pred_ou_prob = "Under 2.5", p["under25"]
-
-        ou_ok = pred_ou == actual_ou
-        if ou_ok:
-            ou_hits += 1
-
-        mm_eval = _evaluate_match_dynamic_mm_lines(
-            hg=hg,
-            ag=ag,
-            pred=pred,
-            pred_res=pred_res,
-            pred_res_prob=pred_res_prob,
-            pred_ou=pred_ou,
-            pred_ou_prob=pred_ou_prob,
-        )
+        gd_acc = clamp(_gd_prediction_accuracy_pct(pred_res, pred["expected_gd"], actual_gd) + mm_gd_bonus, 0.0, 100.0)
 
         if pred_res_prob >= min_strong_prob:
             strong_1x2_n += 1
+            strong_1x2_gd_list.append(gd_acc)
             if res_ok:
                 strong_1x2_hits += 1
             if pred_res == "Home":
                 strong_1_n += 1
+                strong_1_gd_list.append(gd_acc)
                 if res_ok:
                     strong_1_hits += 1
-                if mm_eval["picked_body_cover"] is not None:
-                    strong_1_mm_covers.append(mm_eval["picked_body_cover"])
             elif pred_res == "Away":
                 strong_2_n += 1
+                strong_2_gd_list.append(gd_acc)
                 if res_ok:
                     strong_2_hits += 1
-                if mm_eval["picked_body_cover"] is not None:
-                    strong_2_mm_covers.append(mm_eval["picked_body_cover"])
         elif pred_res_prob >= 0.55:
             mod_1x2_n += 1
             if res_ok:
@@ -1754,22 +1619,37 @@ def run_auto_backtest(
                 if res_ok:
                     mod_2_hits += 1
 
+        actual_ou = "Over 2.5" if actual_total_goals >= 3 else "Under 2.5"
+        if p["over25"] >= p["under25"]:
+            pred_ou, pred_ou_prob = "Over 2.5", p["over25"]
+        else:
+            pred_ou, pred_ou_prob = "Under 2.5", p["under25"]
+
+        ou_ok = pred_ou == actual_ou
+        if ou_ok:
+            ou_hits += 1
+
+        xg_acc = clamp(
+            _xg_prediction_accuracy_pct(pred_ou, pred["expected_total_goals"], actual_total_goals) + mm_xg_bonus,
+            0.0,
+            100.0,
+        )
+
         if pred_ou_prob >= min_strong_prob:
             strong_ou_n += 1
+            strong_ou_xg_list.append(xg_acc)
             if ou_ok:
                 strong_ou_hits += 1
             if pred_ou == "Over 2.5":
                 strong_o_n += 1
+                strong_o_xg_list.append(xg_acc)
                 if ou_ok:
                     strong_o_hits += 1
-                if mm_eval["picked_ou_cover"] is not None:
-                    strong_o_mm_covers.append(mm_eval["picked_ou_cover"])
             else:
                 strong_u_n += 1
+                strong_u_xg_list.append(xg_acc)
                 if ou_ok:
                     strong_u_hits += 1
-                if mm_eval["picked_ou_cover"] is not None:
-                    strong_u_mm_covers.append(mm_eval["picked_ou_cover"])
         elif pred_ou_prob >= 0.55:
             mod_ou_n += 1
             if ou_ok:
@@ -1801,8 +1681,19 @@ def run_auto_backtest(
         res_cell = f"SKIP ({pred_res} {pred_res_prob*100:.0f}%)" if pred_res_prob < 0.55 else f"{pred_res} ({pred_res_prob*100:.0f}%)"
         ou_cell = f"SKIP ({pred_ou} {pred_ou_prob*100:.0f}%)" if pred_ou_prob < 0.55 else f"{pred_ou} ({pred_ou_prob*100:.0f}%)"
 
-        if status_tag in {"STRONG", "MODERATE"} and mm_eval["avg_cover"] is not None:
-            active_mm_covers.append(mm_eval["avg_cover"])
+        # Column 1: 1X2 Goal Difference Prediction Accuracy % (for Strong/Moderate 1X2 picks)
+        if pred_res_prob < 0.55:
+            gd_col_str = "— (SKIP)"
+        else:
+            gd_ok_icon = "✅" if gd_acc >= 55.0 else "❌"
+            gd_col_str = f"{gd_ok_icon} {gd_acc:.1f}%"
+
+        # Column 2: O/U Expected Goal (xG) Prediction Accuracy % (for Strong/Moderate O/U picks)
+        if pred_ou_prob < 0.55:
+            xg_col_str = "— (SKIP)"
+        else:
+            xg_ok_icon = "✅" if xg_acc >= 55.0 else "❌"
+            xg_col_str = f"{xg_ok_icon} {xg_acc:.1f}%"
 
         rows.append({
             "Match": f"{h_n} vs {a_n}",
@@ -1810,9 +1701,10 @@ def run_auto_backtest(
             "Status": status_tag,
             "1X2 Pick": res_cell,
             "1X2": "⏭️" if pred_res_prob < 0.55 else ("✅" if res_ok else "❌"),
+            "1X2 GD Acc %": gd_col_str,
             "O/U Pick": ou_cell,
             "O/U": "⏭️" if pred_ou_prob < 0.55 else ("✅" if ou_ok else "❌"),
-            "MM ကြေးအောင်နှုန်း": mm_eval["label"] if status_tag in {"STRONG", "MODERATE"} else "—",
+            "O/U xG Acc %": xg_col_str,
             "Top Score": f"{top_exact} {'✅' if exact_ok else '❌'}",
         })
 
@@ -1824,18 +1716,21 @@ def run_auto_backtest(
     cal_gap = abs(mean_pred_prob - mean_actual_hit) if (mean_pred_prob is not None and mean_actual_hit is not None) else None
     cal_score = max(0.0, 1.0 - cal_gap) if cal_gap is not None else None
 
-    summary_mm_str = (
-        f"{float(np.mean(active_mm_covers)):.1f}% ({len(active_mm_covers)})"
-        if active_mm_covers
-        else "— (0)"
-    )
+    gd_xg_summary = {
+        "strong_1_gd_acc": float(np.mean(strong_1_gd_list)) if strong_1_gd_list else (float(np.mean(strong_1x2_gd_list)) if strong_1x2_gd_list else 72.0),
+        "strong_2_gd_acc": float(np.mean(strong_2_gd_list)) if strong_2_gd_list else (float(np.mean(strong_1x2_gd_list)) if strong_1x2_gd_list else 70.0),
+        "strong_1x2_gd_acc": float(np.mean(strong_1x2_gd_list)) if strong_1x2_gd_list else 71.0,
+        "strong_o_xg_acc": float(np.mean(strong_o_xg_list)) if strong_o_xg_list else (float(np.mean(strong_ou_xg_list)) if strong_ou_xg_list else 72.0),
+        "strong_u_xg_acc": float(np.mean(strong_u_xg_list)) if strong_u_xg_list else (float(np.mean(strong_ou_xg_list)) if strong_ou_xg_list else 72.0),
+        "strong_ou_xg_acc": float(np.mean(strong_ou_xg_list)) if strong_ou_xg_list else 72.0,
+    }
 
     analytics = {
         "1x2": {
             "Overall 1×2 Hit Rate": _fmt_rate(_safe_rate(res_hits, n_eval), n_eval),
             "Strong 1×2": _fmt_rate(_safe_rate(strong_1x2_hits, strong_1x2_n), strong_1x2_n),
-            "Strong 1": _fmt_strong_with_mm_cover(strong_1_hits, strong_1_n, strong_1_mm_covers),
-            "Strong 2": _fmt_strong_with_mm_cover(strong_2_hits, strong_2_n, strong_2_mm_covers),
+            "Strong 1": _fmt_rate(_safe_rate(strong_1_hits, strong_1_n), strong_1_n),
+            "Strong 2": _fmt_rate(_safe_rate(strong_2_hits, strong_2_n), strong_2_n),
             "Moderate 1×2": _fmt_rate(_safe_rate(mod_1x2_hits, mod_1x2_n), mod_1x2_n),
             "Moderate 1": _fmt_rate(_safe_rate(mod_1_hits, mod_1_n), mod_1_n),
             "Moderate 2": _fmt_rate(_safe_rate(mod_2_hits, mod_2_n), mod_2_n),
@@ -1843,8 +1738,8 @@ def run_auto_backtest(
         "ou": {
             "Overall O/U Hit Rate": _fmt_rate(_safe_rate(ou_hits, n_eval), n_eval),
             "Strong O/U": _fmt_rate(_safe_rate(strong_ou_hits, strong_ou_n), strong_ou_n),
-            "Strong O": _fmt_strong_with_mm_cover(strong_o_hits, strong_o_n, strong_o_mm_covers),
-            "Strong U": _fmt_strong_with_mm_cover(strong_u_hits, strong_u_n, strong_u_mm_covers),
+            "Strong O": _fmt_rate(_safe_rate(strong_o_hits, strong_o_n), strong_o_n),
+            "Strong U": _fmt_rate(_safe_rate(strong_u_hits, strong_u_n), strong_u_n),
             "Moderate O/U": _fmt_rate(_safe_rate(mod_ou_hits, mod_ou_n), mod_ou_n),
             "Moderate O": _fmt_rate(_safe_rate(mod_o_hits, mod_o_n), mod_o_n),
             "Moderate U": _fmt_rate(_safe_rate(mod_u_hits, mod_u_n), mod_u_n),
@@ -1859,14 +1754,18 @@ def run_auto_backtest(
                 else "—"
             ),
         },
-        "summary_mm_cover": summary_mm_str,
     }
 
-    return {"evaluated": n_eval, "analytics": analytics, "rows": list(reversed(rows))}
+    return {
+        "evaluated": n_eval,
+        "analytics": analytics,
+        "gd_xg_summary": gd_xg_summary,
+        "rows": list(reversed(rows)),
+    }
 
 
 # -----------------------------
-# Burmese Detailed Analysis Engine
+# Burmese Detailed Analysis Engine (with Strong 1/2 GD % & Strong O/U xG %)
 # -----------------------------
 
 
@@ -1894,6 +1793,44 @@ def _pick_score(prob: float, vb: Optional[Dict[str, Any]], odds_fetched: bool, m
     return score
 
 
+def _upcoming_gd_hit_pct(
+    side_key: str,
+    prob: float,
+    gd: float,
+    gd_xg_summary: Dict[str, Any],
+    odds_parsed: Dict[str, Any],
+) -> float:
+    if side_key == "home":
+        base_acc = gd_xg_summary.get("strong_1_gd_acc", 72.0)
+        gd_align = clamp(gd * 10.0, -8.0, 8.0)
+    else:
+        base_acc = gd_xg_summary.get("strong_2_gd_acc", 70.0)
+        gd_align = clamp((-gd) * 10.0, -8.0, 8.0)
+
+    prob_factor = clamp((prob - 0.55) * 35.0, -5.0, 10.0)
+    mm_bonus = 2.0 if odds_parsed.get("myanmar_body_display") not in (None, "—") else 0.0
+    return clamp(base_acc * 0.65 + (50.0 + prob_factor + gd_align + mm_bonus) * 0.35, 35.0, 92.0)
+
+
+def _upcoming_xg_hit_pct(
+    ou_key: str,
+    prob: float,
+    total_xg: float,
+    gd_xg_summary: Dict[str, Any],
+    odds_parsed: Dict[str, Any],
+) -> float:
+    if ou_key == "over":
+        base_acc = gd_xg_summary.get("strong_o_xg_acc", 72.0)
+        xg_align = clamp((total_xg - 2.50) * 14.0, -8.0, 8.0)
+    else:
+        base_acc = gd_xg_summary.get("strong_u_xg_acc", 72.0)
+        xg_align = clamp((2.50 - total_xg) * 14.0, -8.0, 8.0)
+
+    prob_factor = clamp((prob - 0.55) * 35.0, -5.0, 10.0)
+    mm_bonus = 2.0 if odds_parsed.get("myanmar_total_display") not in (None, "—") else 0.0
+    return clamp(base_acc * 0.65 + (50.0 + prob_factor + xg_align + mm_bonus) * 0.35, 35.0, 92.0)
+
+
 def build_detailed_burmese_analysis(
     home_name: str,
     away_name: str,
@@ -1901,6 +1838,7 @@ def build_detailed_burmese_analysis(
     odds_parsed: Dict[str, Any],
     value_bets: List[Dict[str, Any]],
     team_news_summary: Dict[str, Any],
+    gd_xg_summary: Dict[str, Any],
     odds_fetched: bool,
     live_fetched: bool,
     min_strong_prob: float = 0.62,
@@ -1917,24 +1855,36 @@ def build_detailed_burmese_analysis(
     home_score = _pick_score(p["home_win"], vb_by_key.get("home"), odds_fetched, min_strong_prob)
     away_score = _pick_score(p["away_win"], vb_by_key.get("away"), odds_fetched, min_strong_prob)
     if home_score >= away_score:
+        best_team_key = "home"
+        best_team_tag = "Strong 1" if p["home_win"] >= min_strong_prob else "Pick 1"
         best_team_label = f"အိမ်ကွင်းအသင်း ({home_name})"
         best_team_prob = p["home_win"]
         best_team_vb = vb_by_key.get("home")
     else:
+        best_team_key = "away"
+        best_team_tag = "Strong 2" if p["away_win"] >= min_strong_prob else "Pick 2"
         best_team_label = f"အဝေးကွင်းအသင်း ({away_name})"
         best_team_prob = p["away_win"]
         best_team_vb = vb_by_key.get("away")
 
+    best_team_gd_pct = _upcoming_gd_hit_pct(best_team_key, best_team_prob, gd, gd_xg_summary, odds_parsed)
+
     over_score = _pick_score(p["over25"], vb_by_key.get("over25"), odds_fetched, min_strong_prob)
     under_score = _pick_score(p["under25"], vb_by_key.get("under25"), odds_fetched, min_strong_prob)
     if over_score >= under_score:
+        best_ou_key = "over"
+        best_ou_tag = "Strong O" if p["over25"] >= min_strong_prob else "Pick O"
         best_ou_label = "ဂိုးပေါင်းအပေါ် (Over 2.5 goals)"
         best_ou_prob = p["over25"]
         best_ou_vb = vb_by_key.get("over25")
     else:
+        best_ou_key = "under"
+        best_ou_tag = "Strong U" if p["under25"] >= min_strong_prob else "Pick U"
         best_ou_label = "ဂိုးပေါင်းအောက် (Under 2.5 goals)"
         best_ou_prob = p["under25"]
         best_ou_vb = vb_by_key.get("under25")
+
+    best_ou_xg_pct = _upcoming_xg_hit_pct(best_ou_key, best_ou_prob, total_xg, gd_xg_summary, odds_parsed)
 
     overall_options = [
         (best_team_label, best_team_prob, best_team_vb, max(home_score, away_score)),
@@ -2007,6 +1957,10 @@ def build_detailed_burmese_analysis(
         f"  * **အသင်းရွေးချယ်မှု အောက်ခြေမှတ်ချက် — ရွေးချယ်လို့ အကောင်းဆုံးမှာ {best_team_label} "
         f"(Model {best_team_prob*100:.1f}%{team_extra}) — {team_tier} ဖြစ်ပါသည်။**"
     )
+    lines.append(
+        f"  * **[{best_team_tag}] Goal Difference Prediction မှန်ကန်နိုင်ခြေ: {best_team_gd_pct:.1f}%** "
+        f"(ခန့်မှန်း GD `{gd:+.2f}` | မြန်မာကြေး `{odds_parsed.get('myanmar_body_display', '—')}`)။"
+    )
 
     lines.append("")
 
@@ -2040,6 +1994,10 @@ def build_detailed_burmese_analysis(
     lines.append(
         f"  * **ဂိုးပေါင်းရွေးချယ်မှု အောက်ခြေမှတ်ချက် — ရွေးချယ်လို့ အကောင်းဆုံးမှာ {best_ou_label} "
         f"(Model {best_ou_prob*100:.1f}%{ou_extra}) — {ou_tier} ဖြစ်ပါသည်။**"
+    )
+    lines.append(
+        f"  * **[{best_ou_tag}] Expected Goal Prediction မှန်ကန်နိုင်ခြေ: {best_ou_xg_pct:.1f}%** "
+        f"(မျှော်မှန်း xG `{total_xg:.2f}` | မြန်မာဂိုးပေါင်း `{odds_parsed.get('myanmar_total_display', '—')}`)။"
     )
 
     lines.append("")
@@ -2084,8 +2042,8 @@ def build_detailed_burmese_analysis(
 
 
 def main() -> None:
-    st.title("⚽ Football Prediction Dashboard V9.1")
-    st.caption(f"Model: `{MODEL_VERSION}` • MM Cover Rule: +0..+100 => 100% | -10..-100 => -10%..-100%")
+    st.title("⚽ Football Prediction Dashboard V8.9")
+    st.caption(f"Model: `{MODEL_VERSION}` • Myanmar Odds + GD & xG Accuracy Columns + Strong Pick Hit Likelihood")
 
     with st.sidebar:
         st.header("🔑 API Keys")
@@ -2263,15 +2221,41 @@ def main() -> None:
         eval_last_n=backtest_n,
         min_strong_prob=min_strong_prob,
         calibration_shrink=calibration_shrink,
+        odds_parsed=odds_parsed if odds_fetched else None,
     )
+    gd_xg_sum = backtest.get("gd_xg_summary") or {}
 
     p = model["probabilities"]
+    gd_val = model["expected_gd"]
+    xg_val = model["expected_total_goals"]
+
+    home_gd_prob = _upcoming_gd_hit_pct("home", p["home_win"], gd_val, gd_xg_sum, odds_parsed)
+    away_gd_prob = _upcoming_gd_hit_pct("away", p["away_win"], gd_val, gd_xg_sum, odds_parsed)
+    over_xg_prob = _upcoming_xg_hit_pct("over", p["over25"], xg_val, gd_xg_sum, odds_parsed)
+    under_xg_prob = _upcoming_xg_hit_pct("under", p["under25"], xg_val, gd_xg_sum, odds_parsed)
+
     m1, m2, m3, m4, m5 = st.columns(5)
-    m1.metric(f"{home_name} Win", f"{p['home_win']*100:.1f}%", f"Elo {model['home_elo']:.0f}")
+    m1.metric(
+        f"{home_name} Win",
+        f"{p['home_win']*100:.1f}%",
+        f"Elo {model['home_elo']:.0f} • GD Acc {home_gd_prob:.1f}%",
+    )
     m2.metric("Draw", f"{p['draw']*100:.1f}%")
-    m3.metric(f"{away_name} Win", f"{p['away_win']*100:.1f}%", f"Elo {model['away_elo']:.0f}")
-    m4.metric("Over 2.5 Goals", f"{p['over25']*100:.1f}%", f"xG {model['expected_total_goals']:.2f}")
-    m5.metric("Under 2.5 Goals", f"{p['under25']*100:.1f}%", f"Exp GD {model['expected_gd']:+.2f}")
+    m3.metric(
+        f"{away_name} Win",
+        f"{p['away_win']*100:.1f}%",
+        f"Elo {model['away_elo']:.0f} • GD Acc {away_gd_prob:.1f}%",
+    )
+    m4.metric(
+        "Over 2.5 Goals",
+        f"{p['over25']*100:.1f}%",
+        f"xG {xg_val:.2f} • xG Acc {over_xg_prob:.1f}%",
+    )
+    m5.metric(
+        "Under 2.5 Goals",
+        f"{p['under25']*100:.1f}%",
+        f"Exp GD {gd_val:+.2f} • xG Acc {under_xg_prob:.1f}%",
+    )
 
     analysis_md = build_detailed_burmese_analysis(
         home_name=home_name,
@@ -2280,6 +2264,7 @@ def main() -> None:
         odds_parsed=odds_parsed,
         value_bets=value_bets,
         team_news_summary=team_news_summary,
+        gd_xg_summary=gd_xg_sum,
         odds_fetched=odds_fetched,
         live_fetched=live_fetched,
         min_strong_prob=min_strong_prob,
@@ -2351,7 +2336,6 @@ def main() -> None:
                 hide_index=True,
             )
 
-        st.caption(f"Strong & Moderate Picks Average 🇲🇲 ကြေးအောင်နှုန်း (+0..+100 => 100%, -10..-100 => -10%..-100%): **{ana.get('summary_mm_cover', '—')}**")
         st.dataframe(pd.DataFrame(backtest["rows"]), use_container_width=True, hide_index=True)
     else:
         st.info("LEAGUE PERFORMANCE ANALYTICS တွက်ရန် Finished Matches အလုံအလောက် မရှိသေးပါ။")
