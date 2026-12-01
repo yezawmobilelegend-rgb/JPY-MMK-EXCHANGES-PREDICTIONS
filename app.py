@@ -1079,7 +1079,11 @@ def _status_cell_style(value: Any) -> str:
 
 def _style_status_dataframe(frame: pd.DataFrame):
     """Color every Strong/Moderate/Skip/Weak occurrence in dashboard tables."""
-    return frame.style.applymap(_status_cell_style)
+    styler = frame.style
+    # Styler.applymap was removed in pandas 3.0; Styler.map is the replacement.
+    if hasattr(styler, "map"):
+        return styler.map(_status_cell_style)
+    return styler.applymap(_status_cell_style)
 
 
 def _render_dataframe(frame: pd.DataFrame, **kwargs: Any) -> None:
