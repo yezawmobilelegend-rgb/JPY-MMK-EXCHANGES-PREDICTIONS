@@ -1,7 +1,15 @@
 from __future__ import annotations
 
-"""Professional Football Prediction Dashboard V8.8 (League Performance Analytics + UTC Multi-Day Live Football API Lookup) Providers: - football-data.org v4: fixtures, recent finished results, standings - The Odds API v4: multi-region h2h and totals odds (on-demand per match) - Live Football API v1: match injuries, lineups, and match details (on-demand) """
+"""Professional Football Prediction Dashboard V8.7
+(2026-2027 Season Matchday 1+ Analytics + UTC Multi-Day Live Football API Lookup)
 
+Providers:
+- football-data.org v4: fixtures, 2026-2027 season finished results (Matchday 1+), standings
+- The Odds API v4: multi-region h2h and totals odds (on-demand per match)
+- Live Football API v1: match injuries, lineups, and match details (on-demand)
+"""
+
+import html
 import math
 import re
 import unicodedata
@@ -15,7 +23,7 @@ import requests
 import streamlit as st
 
 st.set_page_config(
-    page_title="Football Prediction Dashboard V8.8",
+    page_title="Football Prediction Dashboard V8.7",
     page_icon="⚽",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -27,11 +35,12 @@ FOOTBALL_DATA_BASE = "https://api.football-data.org/v4"
 ODDS_API_BASE = "https://api.the-odds-api.com/v4"
 LIVE_FOOTBALL_API_BASE = "https://live-football-api.com/api/v1"
 REQUEST_TIMEOUT = 18
-MODEL_VERSION = "elo-dixon-coles-v8.8-gd-xg-accuracy"
+MODEL_VERSION = "elo-dixon-coles-v8.7-season2026"
 DIXON_COLES_RHO = -0.05
 HOME_ELO_ADVANTAGE = 50.0
 DEFAULT_ATTACK_POWER = 0.65
 DEFAULT_CALIBRATION_SHRINK = 0.22
+DEFAULT_SEASON_YEAR = 2026
 MAX_GOALS = 8
 
 TEAM_ALIASES: Dict[str, str] = {
@@ -259,6 +268,76 @@ def safe_float(value: Any) -> Optional[float]:
         return None
 
 
+def colorize_keywords(text: str) -> str:
+    """Colorize Strong (green), Moderate (bright yellow), and Skip/Weak (red) words in HTML."""
+    escaped = html.escape(text)
+    pattern = re.compile(r"\b(Strong|Moderate|Skip|Weak|Waek|NO BET)\b", re.IGNORECASE)
+
+    def _replace(match: re.Match[str]) -> str:
+        word = match.group(0)
+        low = word.lower()
+        if low == "strong":
+            return f'<span style="color:#16a34a;font-weight:700;">{word}</span>'
+        if low == "moderate":
+            return f'<span style="color:#facc15;font-weight:700;">{word}</span>'
+        return f'<span style="color:#ef4444;font-weight:700;">{word}</span>'
+
+    return pattern.sub(_replace, escaped)
+
+
+def render_colored_markdown(md_text: str) -> None:
+    """Render markdown lines with colored Strong/Moderate/Skip/Weak keywords."""
+    html_lines: List[str] = []
+    for raw_line in md_text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            html_lines.append("<div style='height:6px;'></div>")
+            continue
+        if line.startswith("### "):
+            content = colorize_keywords(line[4:])
+            html_lines.append(f"<h3 style='margin:8px 0 6px 0;'>{content}</h3>")
+        elif line.startswith("#### "):
+            content = colorize_keywords(line[5:])
+            html_lines.append(f"<h4 style='margin:6px 0 4px 0;'>{content}</h4>")
+        elif line.startswith("* "):
+            content = colorize_keywords(line[2:])
+            html_lines.append(f"<div style='margin-left:18px;margin-bottom:4px;'>• {content}</div>")
+        else:
+            content = colorize_keywords(line)
+            html_lines.append(f"<div style='margin-bottom:4px;'>{content}</div>")
+
+    st.markdown(
+        "<div style='line-height:1.55;font-size:0.98rem;'>" + "".join(html_lines) + "</div>",
+        unsafe_allow_html=True,
+    )
+
+
+def render_html_table(headers: List[str], rows: List[List[str]]) -> None:
+    """Render a clean styled HTML table so Strong/Moderate/Skip/Weak colors display properly."""
+    th_html = "".join(
+        f"<th style='text-align:left;padding:8px 10px;border-bottom:1px solid #374151;font-weight:700;'>{html.escape(h)}</th>"
+        for h in headers
+    )
+    body_html_parts: List[str] = []
+    for r in rows:
+        tds = []
+        for cell in r:
+            colored_cell = colorize_keywords(str(cell))
+            tds.append(
+                f"<td style='padding:7px 10px;border-bottom:1px solid rgba(156,163,175,0.2);'>{colored_cell}</td>"
+            )
+        body_html_parts.append("<tr>" + "".join(tds) + "</tr>")
+
+    table_html = (
+        "<div style='overflow-x:auto;border:1px solid rgba(156,163,175,0.25);border-radius:8px;margin-bottom:10px;'>"
+        "<table style='width:100%;border-collapse:collapse;font-size:0.92rem;'>"
+        f"<thead><tr>{th_html}</tr></thead>"
+        f"<tbody>{''.join(body_html_parts)}</tbody>"
+        "</table></div>"
+    )
+    st.markdown(table_html, unsafe_allow_html=True)
+
+
 def error_message(response: requests.Response) -> str:
     messages = {
         401: "API key is invalid or missing.",
@@ -278,7 +357,12 @@ def error_message(response: requests.Response) -> str:
     return f"{base} {detail}" if detail else base
 
 
-def http_json( url: str, *, headers: Optional[Dict[str, str]] = None, params: Optional[Dict[str, Any]] = None, ) -> Tuple[Optional[Any], Optional[str], Dict[str, str]]:
+def http_json(
+    url: str,
+    *,
+    headers: Optional[Dict[str, str]] = None,
+    params: Optional[Dict[str, Any]] = None,
+) -> Tuple[Optional[Any], Optional[str], Dict[str, str]]:
     try:
         response = requests.get(url, headers=headers, params=params, timeout=REQUEST_TIMEOUT)
         response_headers = {k.lower(): v for k, v in response.headers.items()}
@@ -311,18 +395,27 @@ def fetch_fixtures(competition_code: str, api_key: str, date_from: str, date_to:
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
-def fetch_finished_matches(competition_code: str, api_key: str, date_from: str, date_to: str) -> Tuple[List[Dict[str, Any]], Optional[str]]:
+def fetch_finished_matches(
+    competition_code: str,
+    api_key: str,
+    season_year: int = DEFAULT_SEASON_YEAR,
+) -> Tuple[List[Dict[str, Any]], Optional[str]]:
+    """Fetch all FINISHED matches starting from Matchday 1 of the target season (e.g., 2026 for 2026-2027)."""
     if not api_key:
         return [], "Football-data.org API key is not configured."
     payload, error, _ = http_json(
         f"{FOOTBALL_DATA_BASE}/competitions/{competition_code}/matches",
         headers={"X-Auth-Token": api_key},
-        params={"dateFrom": date_from, "dateTo": date_to, "status": "FINISHED"},
+        params={"season": season_year, "status": "FINISHED"},
     )
     if error:
         return [], error
     matches = (payload or {}).get("matches", [])
-    return [m for m in matches if m.get("status") == "FINISHED"], None
+    finished = [
+        m for m in matches
+        if m.get("status") == "FINISHED" and (m.get("matchday") or 1) >= 1
+    ]
+    return sorted(finished, key=lambda m: (m.get("matchday") or 0, m.get("utcDate", ""))), None
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -359,11 +452,6 @@ def fixture_window(days_ahead: int = 7) -> Tuple[str, str, datetime, datetime]:
     start = now - timedelta(hours=12)
     end = now + timedelta(days=days_ahead)
     return start.date().isoformat(), (end.date() + timedelta(days=1)).isoformat(), start, end
-
-
-def finished_window(days_back: int = 150) -> Tuple[str, str]:
-    today = utc_now().date()
-    return (today - timedelta(days=days_back)).isoformat(), (today + timedelta(days=1)).isoformat()
 
 
 def upcoming_only(matches: Iterable[Dict[str, Any]], start: datetime, end: datetime) -> List[Dict[str, Any]]:
@@ -515,7 +603,11 @@ def build_value_bets(model: Dict[str, Any], odds: Dict[str, Any]) -> List[Dict[s
 # -----------------------------
 
 
-def live_football_get( api_key: str, endpoint: str, params: Optional[Dict[str, Any]] = None, ) -> Tuple[Optional[Any], Optional[str]]:
+def live_football_get(
+    api_key: str,
+    endpoint: str,
+    params: Optional[Dict[str, Any]] = None,
+) -> Tuple[Optional[Any], Optional[str]]:
     if not api_key:
         return None, "Live Football API key is not configured."
     query_params = dict(params or {})
@@ -587,7 +679,14 @@ def _extract_fixture_teams(item: Dict[str, Any]) -> Tuple[Optional[str], Optiona
 
 
 @st.cache_data(ttl=900, show_spinner=False)
-def fetch_live_football_team_news( api_key: str, league_slug: str, utc_date_str: str, local_date_str: str, home_name: str, away_name: str, ) -> Dict[str, Any]:
+def fetch_live_football_team_news(
+    api_key: str,
+    league_slug: str,
+    utc_date_str: str,
+    local_date_str: str,
+    home_name: str,
+    away_name: str,
+) -> Dict[str, Any]:
     result: Dict[str, Any] = {
         "match_id": None,
         "matched_date": None,
@@ -780,7 +879,10 @@ def _dixon_coles_tau(x: int, y: int, lam_x: float, lam_y: float, rho: float) -> 
     return 1.0
 
 
-def build_ratings_and_xg_stats( finished_matches: List[Dict[str, Any]], attack_power: float = DEFAULT_ATTACK_POWER, ) -> Dict[str, Any]:
+def build_ratings_and_xg_stats(
+    finished_matches: List[Dict[str, Any]],
+    attack_power: float = DEFAULT_ATTACK_POWER,
+) -> Dict[str, Any]:
     elo: Dict[str, float] = {}
     last_played: Dict[str, datetime] = {}
 
@@ -791,7 +893,7 @@ def build_ratings_and_xg_stats( finished_matches: List[Dict[str, Any]], attack_p
     all_home_goals: List[float] = []
     all_away_goals: List[float] = []
 
-    sorted_matches = sorted(finished_matches, key=lambda m: m.get("utcDate", ""))
+    sorted_matches = sorted(finished_matches, key=lambda m: (m.get("matchday") or 0, m.get("utcDate", "")))
     for m in sorted_matches:
         h_raw = m.get("homeTeam", {}).get("name")
         a_raw = m.get("awayTeam", {}).get("name")
@@ -860,7 +962,14 @@ def _team_venue_rate(values: List[float], fallback: float, window: int = 12) -> 
     return (weighted_avg * len(recent) + fallback * prior_weight) / (len(recent) + prior_weight)
 
 
-def calibrate_probabilities( home_win: float, draw: float, away_win: float, over25: float, under25: float, shrink: float = DEFAULT_CALIBRATION_SHRINK, ) -> Tuple[float, float, float, float, float]:
+def calibrate_probabilities(
+    home_win: float,
+    draw: float,
+    away_win: float,
+    over25: float,
+    under25: float,
+    shrink: float = DEFAULT_CALIBRATION_SHRINK,
+) -> Tuple[float, float, float, float, float]:
     s = clamp(shrink, 0.0, 0.55)
     cal_h = (1.0 - s) * home_win + s * 0.37
     cal_d = (1.0 - s) * draw + s * 0.27
@@ -876,7 +985,59 @@ def calibrate_probabilities( home_win: float, draw: float, away_win: float, over
     return cal_h, cal_d, cal_a, cal_o, cal_u
 
 
-def predict_match( home_name: str, away_name: str, kickoff_dt: Optional[datetime], ratings_data: Dict[str, Any], *, home_tactical_adj: float = 0.0, away_tactical_adj: float = 0.0, odds_blend_weight: float = 0.0, odds_parsed: Optional[Dict[str, Any]] = None, injury_penalty_home: float = 0.0, injury_penalty_away: float = 0.0, calibration_shrink: float = DEFAULT_CALIBRATION_SHRINK, ) -> Dict[str, Any]:
+def _compute_gd_and_xg_rates(
+    matrix: np.ndarray,
+    lam_home: float,
+    lam_away: float,
+    home_win: float,
+    draw: float,
+    away_win: float,
+    over25: float,
+    under25: float,
+) -> Tuple[float, float, float, float]:
+    """Compute Goal Difference & Expected Goals prediction probabilities from score matrix."""
+    expected_gd = lam_home - lam_away
+    expected_total_goals = lam_home + lam_away
+
+    target_gd_int = int(round(clamp(expected_gd, -4.0, 4.0)))
+    gd_margin_prob = 0.0
+    for i in range(MAX_GOALS):
+        for j in range(MAX_GOALS):
+            diff = i - j
+            if abs(diff - target_gd_int) <= 1:
+                gd_margin_prob += float(matrix[i, j])
+
+    dominant_1x2 = max(home_win, draw, away_win)
+    gd_pred_rate = clamp(0.55 * gd_margin_prob + 0.45 * dominant_1x2, 0.35, 0.90)
+
+    target_tot_int = int(round(clamp(expected_total_goals, 0.0, 7.0)))
+    xg_range_prob = 0.0
+    for i in range(MAX_GOALS):
+        for j in range(MAX_GOALS):
+            tot = i + j
+            if abs(tot - target_tot_int) <= 1:
+                xg_range_prob += float(matrix[i, j])
+
+    dominant_ou = max(over25, under25)
+    xg_pred_rate = clamp(0.55 * xg_range_prob + 0.45 * dominant_ou, 0.35, 0.90)
+
+    return expected_gd, expected_total_goals, gd_pred_rate, xg_pred_rate
+
+
+def predict_match(
+    home_name: str,
+    away_name: str,
+    kickoff_dt: Optional[datetime],
+    ratings_data: Dict[str, Any],
+    *,
+    home_tactical_adj: float = 0.0,
+    away_tactical_adj: float = 0.0,
+    odds_blend_weight: float = 0.0,
+    odds_parsed: Optional[Dict[str, Any]] = None,
+    injury_penalty_home: float = 0.0,
+    injury_penalty_away: float = 0.0,
+    calibration_shrink: float = DEFAULT_CALIBRATION_SHRINK,
+) -> Dict[str, Any]:
     h_key, a_key = normalize_team(home_name), normalize_team(away_name)
     elo_map = ratings_data["elo"]
     last_played = ratings_data["last_played"]
@@ -951,7 +1112,6 @@ def predict_match( home_name: str, away_name: str, kickoff_dt: Optional[datetime
 
     raw_over25 = 0.0
     raw_under25 = 0.0
-    goal_diff_probs = {"Home": 0.0, "Draw": 0.0, "Away": 0.0}
     home_2plus_goals = 0.0
     away_2plus_goals = 0.0
     tight_score_prob = 0.0
@@ -964,12 +1124,6 @@ def predict_match( home_name: str, away_name: str, kickoff_dt: Optional[datetime
             score_list.append((score_str, prob))
             if score_str in {"1-1", "1-0", "0-1"}:
                 tight_score_prob += prob
-            if i > j:
-                goal_diff_probs["Home"] += prob
-            elif i == j:
-                goal_diff_probs["Draw"] += prob
-            else:
-                goal_diff_probs["Away"] += prob
             if i + j >= 3:
                 raw_over25 += prob
             else:
@@ -1007,9 +1161,16 @@ def predict_match( home_name: str, away_name: str, kickoff_dt: Optional[datetime
         ts = over25 + under25
         over25, under25 = over25 / ts, under25 / ts
 
-    expected_gd = lam_home - lam_away
-    expected_total_goals = lam_home + lam_away
-    goal_diff_pick, goal_diff_prediction_rate = max(goal_diff_probs.items(), key=lambda item: item[1])
+    expected_gd, expected_total_goals, gd_pred_rate, xg_pred_rate = _compute_gd_and_xg_rates(
+        matrix=matrix,
+        lam_home=lam_home,
+        lam_away=lam_away,
+        home_win=home_win,
+        draw=draw,
+        away_win=away_win,
+        over25=over25,
+        under25=under25,
+    )
 
     return {
         "home_elo": h_elo,
@@ -1018,9 +1179,8 @@ def predict_match( home_name: str, away_name: str, kickoff_dt: Optional[datetime
         "lam_away": lam_away,
         "expected_gd": expected_gd,
         "expected_total_goals": expected_total_goals,
-        "goal_diff_probs": goal_diff_probs,
-        "goal_diff_pick": goal_diff_pick,
-        "goal_diff_prediction_rate": goal_diff_prediction_rate,
+        "gd_pred_rate": gd_pred_rate,
+        "xg_pred_rate": xg_pred_rate,
         "tight_score_prob": tight_score_prob,
         "rest_days_h": rest_days_h,
         "rest_days_a": rest_days_a,
@@ -1037,12 +1197,21 @@ def predict_match( home_name: str, away_name: str, kickoff_dt: Optional[datetime
     }
 
 
-def _pick_status_tag(prob: float, min_strong_prob: float = 0.60) -> str:
-    if prob >= 0.60:
-        return "STRONG"
-    if prob >= 0.40:
-        return "MODERATE"
-    return "WEAK"
+def _rate_tier_label(prob: float, min_strong_prob: float = 0.62) -> str:
+    """Return Strong (>= min_strong_prob), Moderate (55% - <min_strong_prob), or Weak (<55%)."""
+    if prob >= min_strong_prob:
+        return "Strong"
+    if prob >= 0.55:
+        return "Moderate"
+    return "Weak"
+
+
+def _pick_status_tag(prob: float, min_strong_prob: float) -> str:
+    if prob >= min_strong_prob:
+        return "Strong"
+    if prob >= 0.55:
+        return "Moderate"
+    return "Skip"
 
 
 def _safe_rate(hits: int, total: int) -> Optional[float]:
@@ -1055,49 +1224,31 @@ def _fmt_rate(val: Optional[float], count: int) -> str:
     return f"{val * 100:.1f}% ({count})"
 
 
-def _tier_name(prob: float) -> str:
-    """Requested confidence bands: >=60% Strong, >=40% Moderate, otherwise Weak."""
-    if prob >= 0.60:
-        return "Strong"
-    if prob >= 0.40:
-        return "Moderate"
-    return "Weak"
+def _gd_actual_match(expected_gd: float, actual_gd: int) -> bool:
+    """Check whether predicted goal-difference direction/margin matches actual goal difference."""
+    if abs(expected_gd) < 0.25:
+        return abs(actual_gd) <= 1
+    if expected_gd >= 0.25:
+        return actual_gd >= 1
+    return actual_gd <= -1
 
 
-def _status_cell_style(value: Any) -> str:
-    if not isinstance(value, str):
-        return ""
-    text = value.lower()
-    if re.search(r"\bstrong\b", text):
-        return "color: #00c853; font-weight: 700;"
-    if re.search(r"\bmoderate\b", text):
-        return "color: #ffeb3b; font-weight: 700;"
-    if re.search(r"\b(skip|weak)\b", text):
-        return "color: #ff1744; font-weight: 700;"
-    return ""
+def _xg_actual_match(expected_total_goals: float, actual_total_goals: int) -> bool:
+    """Check whether actual total goals matches expected total goals threshold/range."""
+    if expected_total_goals >= 2.5:
+        return actual_total_goals >= 3
+    return actual_total_goals <= 2
 
 
-def _style_status_dataframe(frame: pd.DataFrame):
-    """Color every Strong/Moderate/Skip/Weak occurrence in dashboard tables."""
-    styler = frame.style
-    # Styler.applymap was removed in pandas 3.0; Styler.map is the replacement.
-    if hasattr(styler, "map"):
-        return styler.map(_status_cell_style)
-    return styler.applymap(_status_cell_style)
-
-
-def _render_dataframe(frame: pd.DataFrame, **kwargs: Any) -> None:
-    st.dataframe(_style_status_dataframe(frame), **kwargs)
-
-
-def _colorize_status_words(text: str) -> str:
-    colors = {"strong": "#00c853", "moderate": "#ffeb3b", "skip": "#ff1744", "weak": "#ff1744"}
-    pattern = re.compile(r"\b(Strong|Moderate|Skip|Weak)\b", re.IGNORECASE)
-    return pattern.sub(lambda m: f'<span style="color:{colors[m.group(1).lower()]};font-weight:700">{m.group(0)}</span>', text)
-
-
-def run_auto_backtest( finished_matches: List[Dict[str, Any]], attack_power: float = DEFAULT_ATTACK_POWER, eval_last_n: int = 30, min_strong_prob: float = 0.62, calibration_shrink: float = DEFAULT_CALIBRATION_SHRINK, ) -> Dict[str, Any]:
-    sorted_matches = sorted(finished_matches, key=lambda m: m.get("utcDate", ""))
+def run_auto_backtest(
+    finished_matches: List[Dict[str, Any]],
+    attack_power: float = DEFAULT_ATTACK_POWER,
+    warmup_matches: int = 10,
+    min_strong_prob: float = 0.62,
+    calibration_shrink: float = DEFAULT_CALIBRATION_SHRINK,
+) -> Dict[str, Any]:
+    """Run expanding-window backtest across all 2026-2027 season finished matches starting after Matchday 1 warmup."""
+    sorted_matches = sorted(finished_matches, key=lambda m: (m.get("matchday") or 0, m.get("utcDate", "")))
     valid = []
     for m in sorted_matches:
         h_n = m.get("homeTeam", {}).get("name")
@@ -1106,14 +1257,15 @@ def run_auto_backtest( finished_matches: List[Dict[str, Any]], attack_power: flo
         if h_n and a_n and ft.get("home") is not None and ft.get("away") is not None:
             valid.append(m)
 
-    if len(valid) < 20:
+    if len(valid) <= warmup_matches:
         return {
             "evaluated": 0,
+            "total_season_matches": len(valid),
             "analytics": {},
             "rows": [],
         }
 
-    split_idx = max(12, len(valid) - eval_last_n)
+    split_idx = max(5, warmup_matches)
     history = valid[:split_idx]
     test_set = valid[split_idx:]
 
@@ -1132,6 +1284,9 @@ def run_auto_backtest( finished_matches: List[Dict[str, Any]], attack_power: flo
     mod_2_n = 0
     mod_2_hits = 0
 
+    sm_gd_n = 0
+    sm_gd_hits = 0
+
     ou_hits = 0
     strong_ou_n = 0
     strong_ou_hits = 0
@@ -1147,11 +1302,10 @@ def run_auto_backtest( finished_matches: List[Dict[str, Any]], attack_power: flo
     mod_u_n = 0
     mod_u_hits = 0
 
+    sm_xg_n = 0
+    sm_xg_hits = 0
+
     exact_hits = 0
-    gd_tier_n = {"Strong": 0, "Moderate": 0, "Weak": 0}
-    gd_tier_hits = {"Strong": 0, "Moderate": 0, "Weak": 0}
-    xg_tier_n = {"Strong": 0, "Moderate": 0, "Weak": 0}
-    xg_tier_hits = {"Strong": 0, "Moderate": 0, "Weak": 0}
     brier_scores: List[float] = []
     log_losses: List[float] = []
     top_pred_probs: List[float] = []
@@ -1163,6 +1317,7 @@ def run_auto_backtest( finished_matches: List[Dict[str, Any]], attack_power: flo
         ratings_snapshot = build_ratings_and_xg_stats(history, attack_power=attack_power)
         h_n = m["homeTeam"]["name"]
         a_n = m["awayTeam"]["name"]
+        md_num = m.get("matchday") or "—"
         dt = parse_datetime(m.get("utcDate"))
         pred = predict_match(
             h_n,
@@ -1176,16 +1331,10 @@ def run_auto_backtest( finished_matches: List[Dict[str, Any]], attack_power: flo
         hg = int(m["score"]["fullTime"]["home"])
         ag = int(m["score"]["fullTime"]["away"])
         actual_score = f"{hg}-{ag}"
+        actual_gd = hg - ag
+        actual_tot_goals = hg + ag
 
         actual_res = "Home" if hg > ag else ("Away" if ag > hg else "Draw")
-        gd_pick = pred["goal_diff_pick"]
-        gd_rate = float(pred["goal_diff_prediction_rate"])
-        gd_tier = _tier_name(gd_rate)
-        gd_tier_n[gd_tier] += 1
-        gd_ok = gd_pick == actual_res
-        if gd_ok:
-            gd_tier_hits[gd_tier] += 1
-
         y_vec = [
             1.0 if actual_res == "Home" else 0.0,
             1.0 if actual_res == "Draw" else 0.0,
@@ -1208,7 +1357,7 @@ def run_auto_backtest( finished_matches: List[Dict[str, Any]], attack_power: flo
         if res_ok:
             res_hits += 1
 
-        if pred_res_prob >= 0.60:
+        if pred_res_prob >= min_strong_prob:
             strong_1x2_n += 1
             if res_ok:
                 strong_1x2_hits += 1
@@ -1220,7 +1369,7 @@ def run_auto_backtest( finished_matches: List[Dict[str, Any]], attack_power: flo
                 strong_2_n += 1
                 if res_ok:
                     strong_2_hits += 1
-        elif pred_res_prob >= 0.40:
+        elif pred_res_prob >= 0.55:
             mod_1x2_n += 1
             if res_ok:
                 mod_1x2_hits += 1
@@ -1233,7 +1382,13 @@ def run_auto_backtest( finished_matches: List[Dict[str, Any]], attack_power: flo
                 if res_ok:
                     mod_2_hits += 1
 
-        actual_ou = "Over 2.5" if (hg + ag) >= 3 else "Under 2.5"
+        gd_rate = float(pred.get("gd_pred_rate", 0.5))
+        if gd_rate >= 0.55:
+            sm_gd_n += 1
+            if _gd_actual_match(float(pred.get("expected_gd", 0.0)), actual_gd):
+                sm_gd_hits += 1
+
+        actual_ou = "Over 2.5" if actual_tot_goals >= 3 else "Under 2.5"
         if p["over25"] >= p["under25"]:
             pred_ou, pred_ou_prob = "Over 2.5", p["over25"]
         else:
@@ -1242,12 +1397,8 @@ def run_auto_backtest( finished_matches: List[Dict[str, Any]], attack_power: flo
         ou_ok = pred_ou == actual_ou
         if ou_ok:
             ou_hits += 1
-        xg_tier = _tier_name(float(pred_ou_prob))
-        xg_tier_n[xg_tier] += 1
-        if ou_ok:
-            xg_tier_hits[xg_tier] += 1
 
-        if pred_ou_prob >= 0.60:
+        if pred_ou_prob >= min_strong_prob:
             strong_ou_n += 1
             if ou_ok:
                 strong_ou_hits += 1
@@ -1259,7 +1410,7 @@ def run_auto_backtest( finished_matches: List[Dict[str, Any]], attack_power: flo
                 strong_u_n += 1
                 if ou_ok:
                     strong_u_hits += 1
-        elif pred_ou_prob >= 0.40:
+        elif pred_ou_prob >= 0.55:
             mod_ou_n += 1
             if ou_ok:
                 mod_ou_hits += 1
@@ -1271,6 +1422,12 @@ def run_auto_backtest( finished_matches: List[Dict[str, Any]], attack_power: flo
                 mod_u_n += 1
                 if ou_ok:
                     mod_u_hits += 1
+
+        xg_rate = float(pred.get("xg_pred_rate", 0.5))
+        if xg_rate >= 0.55:
+            sm_xg_n += 1
+            if _xg_actual_match(float(pred.get("expected_total_goals", 2.5)), actual_tot_goals):
+                sm_xg_hits += 1
 
         top_exact = pred["top_scores"][0][0] if pred.get("top_scores") else ""
         exact_ok = top_exact == actual_score
@@ -1287,19 +1444,18 @@ def run_auto_backtest( finished_matches: List[Dict[str, Any]], attack_power: flo
 
         best_prob = max(pred_res_prob, pred_ou_prob)
         status_tag = _pick_status_tag(best_prob, min_strong_prob)
-        res_cell = f"{_tier_name(float(pred_res_prob)).upper()} ({pred_res} {pred_res_prob*100:.0f}%)"
-        ou_cell = f"{_tier_name(float(pred_ou_prob)).upper()} ({pred_ou} {pred_ou_prob*100:.0f}%)"
+        res_cell = f"Skip ({pred_res} {pred_res_prob*100:.0f}%)" if pred_res_prob < 0.55 else f"{pred_res} ({pred_res_prob*100:.0f}%)"
+        ou_cell = f"Skip ({pred_ou} {pred_ou_prob*100:.0f}%)" if pred_ou_prob < 0.55 else f"{pred_ou} ({pred_ou_prob*100:.0f}%)"
 
         rows.append({
+            "MD": f"MD {md_num}",
             "Match": f"{h_n} vs {a_n}",
             "Score": actual_score,
             "Status": status_tag,
             "1X2 Pick": res_cell,
-            "Goal Difference": f"{gd_pick} ({gd_rate*100:.1f}% — {gd_tier}) {'✅' if gd_ok else '❌'}",
-            "1X2": "✅" if res_ok else "❌",
+            "1X2": "⏭️" if pred_res_prob < 0.55 else ("✅" if res_ok else "❌"),
             "O/U Pick": ou_cell,
-            "Expected Goals Rate": f"{pred_ou_prob*100:.1f}% — {xg_tier}",
-            "O/U": "✅" if ou_ok else "❌",
+            "O/U": "⏭️" if pred_ou_prob < 0.55 else ("✅" if ou_ok else "❌"),
             "Top Score": f"{top_exact} {'✅' if exact_ok else '❌'}",
         })
 
@@ -1320,9 +1476,7 @@ def run_auto_backtest( finished_matches: List[Dict[str, Any]], attack_power: flo
             "Moderate 1×2": _fmt_rate(_safe_rate(mod_1x2_hits, mod_1x2_n), mod_1x2_n),
             "Moderate 1": _fmt_rate(_safe_rate(mod_1_hits, mod_1_n), mod_1_n),
             "Moderate 2": _fmt_rate(_safe_rate(mod_2_hits, mod_2_n), mod_2_n),
-            "Strong Goal Difference Accuracy Rate": _fmt_rate(_safe_rate(gd_tier_hits["Strong"], gd_tier_n["Strong"]), gd_tier_n["Strong"]),
-            "Moderate Goal Difference Accuracy Rate": _fmt_rate(_safe_rate(gd_tier_hits["Moderate"], gd_tier_n["Moderate"]), gd_tier_n["Moderate"]),
-            "Weak Goal Difference Accuracy Rate": _fmt_rate(_safe_rate(gd_tier_hits["Weak"], gd_tier_n["Weak"]), gd_tier_n["Weak"]),
+            "Strong/Moderate (Goal Difference Accuracy Rate)": _fmt_rate(_safe_rate(sm_gd_hits, sm_gd_n), sm_gd_n),
         },
         "ou": {
             "Overall O/U Hit Rate": _fmt_rate(_safe_rate(ou_hits, n_eval), n_eval),
@@ -1332,9 +1486,7 @@ def run_auto_backtest( finished_matches: List[Dict[str, Any]], attack_power: flo
             "Moderate O/U": _fmt_rate(_safe_rate(mod_ou_hits, mod_ou_n), mod_ou_n),
             "Moderate O": _fmt_rate(_safe_rate(mod_o_hits, mod_o_n), mod_o_n),
             "Moderate U": _fmt_rate(_safe_rate(mod_u_hits, mod_u_n), mod_u_n),
-            "Strong Expected Goals Accuracy Rate": _fmt_rate(_safe_rate(xg_tier_hits["Strong"], xg_tier_n["Strong"]), xg_tier_n["Strong"]),
-            "Moderate Expected Goals Accuracy Rate": _fmt_rate(_safe_rate(xg_tier_hits["Moderate"], xg_tier_n["Moderate"]), xg_tier_n["Moderate"]),
-            "Weak Expected Goals Accuracy Rate": _fmt_rate(_safe_rate(xg_tier_hits["Weak"], xg_tier_n["Weak"]), xg_tier_n["Weak"]),
+            "Strong/Moderate (Expected Goals Accuracy Rate)": _fmt_rate(_safe_rate(sm_xg_hits, sm_xg_n), sm_xg_n),
         },
         "quality": {
             "Exact Score Accuracy": _fmt_rate(_safe_rate(exact_hits, n_eval), n_eval),
@@ -1350,6 +1502,7 @@ def run_auto_backtest( finished_matches: List[Dict[str, Any]], attack_power: flo
 
     return {
         "evaluated": n_eval,
+        "total_season_matches": len(valid),
         "analytics": analytics,
         "rows": list(reversed(rows)),
     }
@@ -1360,13 +1513,12 @@ def run_auto_backtest( finished_matches: List[Dict[str, Any]], attack_power: flo
 # -----------------------------
 
 
-def _confidence_tier(prob: float, min_strong_prob: float = 0.60) -> str:
-    tier = _tier_name(prob).upper()
-    if tier == "STRONG":
-        return "STRONG PICK (ခိုင်မာသော ရွေးချယ်မှု)"
-    if tier == "MODERATE":
-        return "MODERATE / CAUTION (သတိထား ရွေးချယ်ရန်)"
-    return "NO BET / WEAK / SKIP (ဖြစ်နိုင်ခြေနည်း — ကျော်သင့်သည်)"
+def _confidence_tier(prob: float, min_strong_prob: float) -> str:
+    if prob >= min_strong_prob:
+        return "Strong PICK (ခိုင်မာသော ရွေးချယ်မှု)"
+    if prob >= 0.55:
+        return "Moderate / CAUTION (သတိထား ရွေးချယ်ရန်)"
+    return "Skip / NO BET (ဖြစ်နိုင်ခြေနည်း — ကျော်သင့်သည်)"
 
 
 def _pick_score(prob: float, vb: Optional[Dict[str, Any]], odds_fetched: bool, min_strong_prob: float) -> float:
@@ -1385,12 +1537,24 @@ def _pick_score(prob: float, vb: Optional[Dict[str, Any]], odds_fetched: bool, m
     return score
 
 
-def build_detailed_burmese_analysis( home_name: str, away_name: str, model: Dict[str, Any], odds_parsed: Dict[str, Any], value_bets: List[Dict[str, Any]], team_news_summary: Dict[str, Any], odds_fetched: bool, live_fetched: bool, min_strong_prob: float = 0.62, ) -> str:
+def build_detailed_burmese_analysis(
+    home_name: str,
+    away_name: str,
+    model: Dict[str, Any],
+    odds_parsed: Dict[str, Any],
+    value_bets: List[Dict[str, Any]],
+    team_news_summary: Dict[str, Any],
+    odds_fetched: bool,
+    live_fetched: bool,
+    min_strong_prob: float = 0.62,
+) -> str:
     p = model["probabilities"]
     gd = model["expected_gd"]
     lam_h = model["lam_home"]
     lam_a = model["lam_away"]
     total_xg = lam_h + lam_a
+    gd_rate = float(model.get("gd_pred_rate", 0.5))
+    xg_rate = float(model.get("xg_pred_rate", 0.5))
     tight_p = model.get("tight_score_prob", 0.0) * 100.0
 
     vb_by_key = {row["key"]: row for row in value_bets}
@@ -1426,12 +1590,12 @@ def build_detailed_burmese_analysis( home_name: str, away_name: str, model: Dict
     lines: List[str] = ["### အသေးစိတ် သုံးသပ်ချက်", ""]
 
     if best_overall_prob < 0.55:
-        lines.append("၁။ **အရွေးချယ်သင့်ဆုံး — NO BET / SKIP (ရှင်းလင်းသော အသာစီးမရှိသေးပါ):**")
+        lines.append("၁။ **အရွေးချယ်သင့်ဆုံး — Skip / NO BET (ရှင်းလင်းသော အသာစီးမရှိသေးပါ):**")
         lines.append(
-            f" * ဤပွဲတွင် မည်သည့်ရွေးချယ်မှုမှ ဖြစ်နိုင်ခြေ **55% အထက်** မရောက်ရှိသေးဘဲ "
+            f"* ဤပွဲတွင် မည်သည့်ရွေးချယ်မှုမှ ဖြစ်နိုင်ခြေ **55% အထက်** မရောက်ရှိသေးဘဲ "
             f"ခန့်မှန်းဂိုးစုစုပေါင်းမှာ **{total_xg:.2f} ဂိုး** (အိမ်ကွင်း **{lam_h:.2f}** / အဝေးကွင်း **{lam_a:.2f}**) ဖြစ်ပါသည်။"
         )
-        lines.append(" * အမှားနှုန်း လျှော့ချရန် အတင်းမရွေးဘဲ **ကျော်သွားသင့်သော (Skip)** ပွဲအဖြစ် သတ်မှတ်ပါသည်။")
+        lines.append("* အမှားနှုန်း လျှော့ချရန် အတင်းမရွေးဘဲ **Skip** လုပ်သင့်သော ပွဲအဖြစ် သတ်မှတ်ပါသည်။")
     else:
         tier_txt = _confidence_tier(best_overall_prob, min_strong_prob)
         lines.append(f"၁။ **အရွေးချယ်သင့်ဆုံး - {best_overall_label} [{tier_txt}]:**")
@@ -1445,34 +1609,30 @@ def build_detailed_burmese_analysis( home_name: str, away_name: str, model: Dict
             ov_edge = (best_overall_vb["Edge"] or 0.0) * 100.0
             mkt_p = best_overall_vb.get("No-vig market probability")
             mkt_txt = f" (No-vig ဈေးကွက် {mkt_p * 100:.1f}%)" if mkt_p is not None else ""
-            lines.append(f" * {d1} အကောင်းဆုံး ပေါက်ကြေးမှာ **{ov_odds:.2f}** ရှိပြီး **Edge {ov_edge:+.1f} pp**{mkt_txt}၊ **EV {ov_ev:+.1f}%** ဖြစ်ပါသည်။")
+            lines.append(f"* {d1} အကောင်းဆုံး ပေါက်ကြေးမှာ **{ov_odds:.2f}** ရှိပြီး **Edge {ov_edge:+.1f} pp**{mkt_txt}၊ **EV {ov_ev:+.1f}%** ဖြစ်ပါသည်။")
         else:
-            lines.append(f" * {d1}")
+            lines.append(f"* {d1}")
             if not odds_fetched:
-                lines.append(" * Odds API မခေါ်ရသေးသဖြင့် Value Bet (Odds / Edge / EV) တွက်ချက်မှု မပါဝင်သေးပါ။")
+                lines.append("* Odds API မခေါ်ရသေးသဖြင့် Value Bet (Odds / Edge / EV) တွက်ချက်မှု မပါဝင်သေးပါ။")
 
         if tight_p >= 24.0 or p["draw"] >= 0.26:
             lines.append(
-                f" * **သတိပေးချက် (Tight / Draw Risk):** သရေဖြစ်နိုင်ခြေ **{p['draw']*100:.1f}%** နှင့် `1-1` / `1-0` / `0-1` ရလဒ်စုစုပေါင်း **{tight_p:.1f}%** ရှိနေသဖြင့် ပွဲကျပ်နိုင်ခြေ ရှိပါသည်။"
+                f"* **သတိပေးချက် (Tight / Draw Risk):** သရေဖြစ်နိုင်ခြေ **{p['draw']*100:.1f}%** နှင့် `1-1` / `1-0` / `0-1` ရလဒ်စုစုပေါင်း **{tight_p:.1f}%** ရှိနေသဖြင့် ပွဲကျပ်နိုင်ခြေ ရှိပါသည်။"
             )
 
     lines.append("")
 
+    # (A) 1x2 prediction + Goal Difference Prediction Rate
     home_2p = p["home_2plus_goals"] * 100.0
     away_2p = p["away_2plus_goals"] * 100.0
-    lines.append(f"၂။ **အသင်းရွေးချယ်မှု - အိမ်ကွင်း ({home_name}) vs အဝေးကွင်း ({away_name}):**")
+    gd_tier = _rate_tier_label(gd_rate, min_strong_prob)
+    lines.append(f"၂။ **1×2 ခန့်မှန်းချက် - အိမ်ကွင်း ({home_name}) vs အဝေးကွင်း ({away_name}):**")
     lines.append(
-        f" * အိမ်ကွင်း ({home_name}) နိုင်ခြေ **{p['home_win']*100:.1f}%**၊ သရေ **{p['draw']*100:.1f}%**၊ အဝေးကွင်း ({away_name}) နိုင်ခြေ **{p['away_win']*100:.1f}%** ရှိပြီး "
+        f"* အိမ်ကွင်း ({home_name}) နိုင်ခြေ **{p['home_win']*100:.1f}%**၊ သရေ **{p['draw']*100:.1f}%**၊ အဝေးကွင်း ({away_name}) နိုင်ခြေ **{p['away_win']*100:.1f}%** ရှိပြီး "
         f"ခန့်မှန်းဂိုးကွာခြားချက် (**Expected Goal Difference**) က **{gd:+.2f} ဂိုး** ဖြစ်ပါသည်။"
     )
     lines.append(
-        f" * {home_name} က ၂ ဂိုးပြတ်နိုင်ခြေ **{home_2p:.1f}%** ရှိပြီး {away_name} က ၂ ဂိုးပြတ်နိုင်ခြေ **{away_2p:.1f}%** ရှိပါသည်။"
-    )
-    gd_rate = float(model.get("goal_diff_prediction_rate", 0.0))
-    gd_pick = model.get("goal_diff_pick", "Draw")
-    gd_label = {"Home": f"{home_name} ဘက်", "Draw": "သရေ", "Away": f"{away_name} ဘက်"}.get(gd_pick, str(gd_pick))
-    lines.append(
-        f" * **Goal Difference Prediction Rate:** {gd_label} — **{gd_rate*100:.1f}% ({_tier_name(gd_rate)})**။"
+        f"* {home_name} က ၂ ဂိုးပြတ်နိုင်ခြေ **{home_2p:.1f}%** ရှိပြီး {away_name} က ၂ ဂိုးပြတ်နိုင်ခြေ **{away_2p:.1f}%** ရှိပါသည်။"
     )
 
     h_vb = vb_by_key.get("home")
@@ -1483,20 +1643,26 @@ def build_detailed_burmese_analysis( home_name: str, away_name: str, model: Dict
             vb_parts.append(f"အိမ်ကွင်း Odds {h_vb['Best odds']:.2f} / EV {(h_vb['Expected value'] or 0)*100:+.1f}%")
         if a_vb:
             vb_parts.append(f"အဝေးကွင်း Odds {a_vb['Best odds']:.2f} / EV {(a_vb['Expected value'] or 0)*100:+.1f}%")
-        lines.append(f" * **Value Bet Finder (1X2):** {' | '.join(vb_parts)} ဖြစ်ပါသည်။")
+        lines.append(f"* **Value Bet Finder (1X2):** {' | '.join(vb_parts)} ဖြစ်ပါသည်။")
 
     team_tier = _confidence_tier(best_team_prob, min_strong_prob)
     team_extra = ""
     if odds_fetched and best_team_vb:
         team_extra = f" (Odds {best_team_vb['Best odds']:.2f}, EV {(best_team_vb['Expected value'] or 0)*100:+.1f}%)"
     lines.append(
-        f" * **အသင်းရွေးချယ်မှု အောက်ခြေမှတ်ချက် — ရွေးချယ်လို့ အကောင်းဆုံးမှာ {best_team_label} "
+        f"* **1×2 အောက်ခြေမှတ်ချက် — ရွေးချယ်လို့ အကောင်းဆုံးမှာ {best_team_label} "
         f"(Model {best_team_prob*100:.1f}%{team_extra}) — {team_tier} ဖြစ်ပါသည်။**"
+    )
+    lines.append(
+        f"* **Goal Difference Prediction Rate (Goal Difference မှန်ကန်နိုင်ခြေ):** **{gd_rate*100:.1f}%** — **{gd_tier}** "
+        f"(စံနှုန်း — 62% နှင့်အထက်: Strong | 55%–61.9%: Moderate | 55% အောက်: Weak)"
     )
 
     lines.append("")
 
-    lines.append("၃။ **ဂိုးပေါင်းရွေးချယ်မှု - ဂိုးပေါင်းအပေါ် (Over 2.5) vs ဂိုးပေါင်းအောက် (Under 2.5):**")
+    # (B) O/U prediction + Expected Goals Prediction Rate
+    xg_tier = _rate_tier_label(xg_rate, min_strong_prob)
+    lines.append("၃။ **O/U ခန့်မှန်းချက် - ဂိုးပေါင်းအပေါ် (Over 2.5) vs ဂိုးပေါင်းအောက် (Under 2.5):**")
     over_txt = f"ဂိုးပေါင်းအပေါ် (Over 2.5) ဖြစ်နိုင်ခြေ **{p['over25']*100:.1f}%**"
     under_txt = f"ဂိုးပေါင်းအောက် (Under 2.5) ဖြစ်နိုင်ခြေ **{p['under25']*100:.1f}%**"
     if odds_fetched:
@@ -1506,18 +1672,19 @@ def build_detailed_burmese_analysis( home_name: str, away_name: str, model: Dict
             over_txt += f" (Best Odds {o_vb['Best odds']:.2f}, EV {(o_vb['Expected value'] or 0)*100:+.1f}%)"
         if u_vb:
             under_txt += f" (Best Odds {u_vb['Best odds']:.2f}, EV {(u_vb['Expected value'] or 0)*100:+.1f}%)"
-    lines.append(f" * {over_txt} နှင့် {under_txt} ရှိပြီး မျှော်မှန်းဂိုးစုစုပေါင်းမှာ **{total_xg:.2f} ဂိုး** ဖြစ်ပါသည်။")
+    lines.append(f"* {over_txt} နှင့် {under_txt} ရှိပြီး မျှော်မှန်းဂိုးစုစုပေါင်းမှာ **{total_xg:.2f} ဂိုး** ဖြစ်ပါသည်။")
 
     ou_tier = _confidence_tier(best_ou_prob, min_strong_prob)
     ou_extra = ""
     if odds_fetched and best_ou_vb:
         ou_extra = f" (Odds {best_ou_vb['Best odds']:.2f}, EV {(best_ou_vb['Expected value'] or 0)*100:+.1f}%)"
     lines.append(
-        f" * **ဂိုးပေါင်းရွေးချယ်မှု အောက်ခြေမှတ်ချက် — ရွေးချယ်လို့ အကောင်းဆုံးမှာ {best_ou_label} "
+        f"* **O/U အောက်ခြေမှတ်ချက် — ရွေးချယ်လို့ အကောင်းဆုံးမှာ {best_ou_label} "
         f"(Model {best_ou_prob*100:.1f}%{ou_extra}) — {ou_tier} ဖြစ်ပါသည်။**"
     )
     lines.append(
-        f" * **Expected Goals Prediction Rate:** {best_ou_label} — **{best_ou_prob*100:.1f}% ({_tier_name(float(best_ou_prob))})**။"
+        f"* **Expected Goals Prediction Rate (Expected Goals မှန်ကန်နိုင်ခြေ):** **{xg_rate*100:.1f}%** — **{xg_tier}** "
+        f"(စံနှုန်း — 62% နှင့်အထက်: Strong | 55%–61.9%: Moderate | 55% အောက်: Weak)"
     )
 
     lines.append("")
@@ -1536,20 +1703,20 @@ def build_detailed_burmese_analysis( home_name: str, away_name: str, model: Dict
         h_inj_txt = ", ".join(h_inj) if h_inj else "ဒဏ်ရာ/ပွဲပယ် စာရင်း မတွေ့ရှိပါ"
         a_inj_txt = ", ".join(a_inj) if a_inj else "ဒဏ်ရာ/ပွဲပယ် စာရင်း မတွေ့ရှိပါ"
         lines.append(
-            f" * **ဒဏ်ရာ/ပွဲပယ်စာရင်း (Injuries):** {home_name} ({len(h_inj)} ဦး, Auto Penalty -{auto_h:.1f}%) — {h_inj_txt} | "
+            f"* **ဒဏ်ရာ/ပွဲပယ်စာရင်း (Injuries):** {home_name} ({len(h_inj)} ဦး, Auto Penalty -{auto_h:.1f}%) — {h_inj_txt} | "
             f"{away_name} ({len(a_inj)} ဦး, Auto Penalty -{auto_a:.1f}%) — {a_inj_txt}။"
         )
 
         if h_lu or a_lu or h_form or a_form:
             h_lu_txt = f"({h_form}) " + ", ".join(h_lu[:11]) if h_lu else (h_form or "Lineup မထွက်သေးပါ")
             a_lu_txt = f"({a_form}) " + ", ".join(a_lu[:11]) if a_lu else (a_form or "Lineup မထွက်သေးပါ")
-            lines.append(f" * **လူစာရင်း (Lineups):** {home_name} — {h_lu_txt} | {away_name} — {a_lu_txt}။")
+            lines.append(f"* **လူစာရင်း (Lineups):** {home_name} — {h_lu_txt} | {away_name} — {a_lu_txt}။")
         else:
-            lines.append(" * **လူစာရင်း (Lineups):** ပွဲမစမီ Starting XI စာရင်း မထွက်ရှိသေးပါ (သို့မဟုတ် Provider ဘက်မှ မပေးသေးပါ)။")
+            lines.append("* **လူစာရင်း (Lineups):** ပွဲမစမီ Starting XI စာရင်း မထွက်ရှိသေးပါ (သို့မဟုတ် Provider ဘက်မှ မပေးသေးပါ)။")
     elif live_fetched:
-        lines.append(" * Live Football API ကို Fetch လုပ်ခဲ့သော်လည်း ဤပွဲအတွက် Lineup သို့မဟုတ် Injury ဒေတာ မတွေ့ရှိသေးပါ။")
+        lines.append("* Live Football API ကို Fetch လုပ်ခဲ့သော်လည်း ဤပွဲအတွက် Lineup သို့မဟုတ် Injury ဒေတာ မတွေ့ရှိသေးပါ။")
     else:
-        lines.append(" * Live Football API ကို Fetch မလုပ်ရသေးပါ။ ပွဲမတိုင်မီ Lineup နှင့် Injury စာရင်းများကို ကြည့်ရန် **Fetch Live Football API** ကို နှိပ်ပါ။")
+        lines.append("* Live Football API ကို Fetch မလုပ်ရသေးပါ။ ပွဲမတိုင်မီ Lineup နှင့် Injury စာရင်းများကို ကြည့်ရန် **Fetch Live Football API** ကို နှိပ်ပါ။")
 
     lines.append("")
     lines.append("*(မှတ်ချက် - ဤကိန်းဂဏန်းများသည် သင်္ချာမော်ဒယ် ခန့်မှန်းချက်များသာ ဖြစ်ပြီး ရာနှုန်းပြည့် သေချာမှု မဟုတ်ပါ။)*")
@@ -1562,8 +1729,8 @@ def build_detailed_burmese_analysis( home_name: str, away_name: str, model: Dict
 
 
 def main() -> None:
-    st.title("⚽ Football Prediction Dashboard V8.8")
-    st.caption(f"Model: `{MODEL_VERSION}` • Dampened Elo + Calibrated Dixon-Coles + League Performance Analytics")
+    st.title("⚽ Football Prediction Dashboard V8.7")
+    st.caption(f"Model: `{MODEL_VERSION}` • 2026-2027 Season Matchday 1+ Historical Data & Analytics")
 
     with st.sidebar:
         st.header("🔑 API Keys")
@@ -1571,10 +1738,15 @@ def main() -> None:
         odds_key = st.text_input("The Odds API Key", value=safe_secret("ODDS_API_KEY"), type="password")
         lfa_key = st.text_input("Live Football API Key", value=safe_secret("LIVE_FOOTBALL_API_KEY"), type="password")
 
-        st.header("🏆 Competition & Window")
+        st.header("🏆 Competition & Season")
         league_name = st.selectbox("League", list(LEAGUES.keys()), index=0)
+        season_year = st.selectbox(
+            "Season (Matchday 1+)",
+            options=[2026, 2025],
+            index=0,
+            format_func=lambda y: f"{y}-{y + 1} Season (MD 1+)",
+        )
         days_ahead = st.slider("Upcoming window (days)", min_value=1, max_value=14, value=7)
-        days_back = st.slider("Historical lookback (days)", min_value=60, max_value=365, value=150)
         odds_regions = st.text_input("Odds regions", value="uk,eu,us")
 
         st.header("⚙️ Model & Calibration")
@@ -1587,8 +1759,15 @@ def main() -> None:
         inj_pen_h = st.slider("Extra home injury penalty", 0.0, 0.35, 0.0, 0.02)
         inj_pen_a = st.slider("Extra away injury penalty", 0.0, 0.35, 0.0, 0.02)
 
-        st.header("📈 Auto Backtest Settings")
-        backtest_n = st.slider("Backtest last N matches", min_value=10, max_value=80, value=30, step=5)
+        st.header("📈 Season Backtest Warmup")
+        warmup_matches = st.slider(
+            "Initial warmup matches (from MD 1)",
+            min_value=5,
+            max_value=30,
+            value=10,
+            step=5,
+            help="2026-2027 ရာသီ Matchday 1 မှစ၍ အစပိုင်းပွဲအနည်းငယ်ကို အခြေခံထားပြီး ကျန်ပွဲစဉ်အားလုံးကို Backtest တွက်ချက်ပေးပါမည်။",
+        )
 
     league_cfg = LEAGUES[league_name]
     comp_code = league_cfg["football_data"]
@@ -1596,10 +1775,9 @@ def main() -> None:
     lfa_slug = league_cfg["lfa_league"]
 
     d_from, d_to, win_start, win_end = fixture_window(days_ahead)
-    hist_from, hist_to = finished_window(days_back)
 
     fixtures_raw, fix_err = fetch_fixtures(comp_code, fd_key, d_from, d_to)
-    finished_raw, fin_err = fetch_finished_matches(comp_code, fd_key, hist_from, hist_to)
+    finished_raw, fin_err = fetch_finished_matches(comp_code, fd_key, season_year=season_year)
     standings, std_err = fetch_standings(comp_code, fd_key)
 
     if fix_err:
@@ -1638,6 +1816,7 @@ def main() -> None:
     st.session_state.setdefault(odds_state_key, False)
     st.session_state.setdefault(live_state_key, False)
 
+    max_md = max((m.get("matchday") or 0) for m in finished_raw) if finished_raw else 0
     col_btn1, col_btn2, col_btn3 = st.columns([1, 1, 2])
     with col_btn1:
         if st.button("💹 Fetch Odds API", use_container_width=True):
@@ -1648,7 +1827,7 @@ def main() -> None:
     with col_btn3:
         st.caption(
             f"Kickoff: **{local_datetime(match.get('utcDate'))}** (`{utc_date_str} UTC`) | "
-            f"Standings teams loaded: **{len(standings)}**"
+            f"Season {season_year}-{season_year+1}: **{len(finished_raw)}** finished matches (MD 1–{max_md})"
         )
 
     odds_parsed: Dict[str, Any] = {
@@ -1712,7 +1891,7 @@ def main() -> None:
     backtest = run_auto_backtest(
         finished_raw,
         attack_power=attack_power,
-        eval_last_n=backtest_n,
+        warmup_matches=warmup_matches,
         min_strong_prob=min_strong_prob,
         calibration_shrink=calibration_shrink,
     )
@@ -1724,13 +1903,6 @@ def main() -> None:
     m3.metric(f"{away_name} Win", f"{p['away_win']*100:.1f}%", f"Elo {model['away_elo']:.0f}")
     m4.metric("Over 2.5 Goals", f"{p['over25']*100:.1f}%", f"xG {model['expected_total_goals']:.2f}")
     m5.metric("Under 2.5 Goals", f"{p['under25']*100:.1f}%", f"Exp GD {model['expected_gd']:+.2f}")
-    gd_pick = model["goal_diff_pick"]
-    gd_name = {"Home": home_name, "Draw": "Draw", "Away": away_name}.get(gd_pick, gd_pick)
-    prediction_rate_caption = (
-        f"Goal Difference Prediction Rate: **{gd_name} — {model['goal_diff_prediction_rate']*100:.1f}% ({_tier_name(model['goal_diff_prediction_rate'])})**"
-        f" | Expected Goals Prediction Rate: **{max(p['over25'], p['under25'])*100:.1f}% ({_tier_name(max(p['over25'], p['under25']))})**"
-    )
-    st.markdown(_colorize_status_words(prediction_rate_caption), unsafe_allow_html=True)
 
     analysis_md = build_detailed_burmese_analysis(
         home_name=home_name,
@@ -1743,7 +1915,7 @@ def main() -> None:
         live_fetched=live_fetched,
         min_strong_prob=min_strong_prob,
     )
-    st.markdown(_colorize_status_words(analysis_md), unsafe_allow_html=True)
+    render_colored_markdown(analysis_md)
 
     st.divider()
 
@@ -1755,7 +1927,7 @@ def main() -> None:
             for col in ("Model probability", "No-vig market probability", "Edge", "Expected value"):
                 df_vb[col] = df_vb[col].apply(lambda v: f"{v*100:+.1f}%" if pd.notna(v) else "—")
             df_vb["Best odds"] = df_vb["Best odds"].apply(lambda v: f"{v:.2f}")
-            _render_dataframe(df_vb, use_container_width=True, hide_index=True)
+            st.dataframe(df_vb, use_container_width=True, hide_index=True)
         else:
             st.info("Value Bet table ကြည့်ရန် **Fetch Odds API** ကို နှိပ်ပါ။")
 
@@ -1763,7 +1935,7 @@ def main() -> None:
         df_scores = pd.DataFrame(
             [{"Score": sc, "Probability": f"{pr*100:.1f}%"} for sc, pr in model["top_scores"]]
         )
-        _render_dataframe(df_scores, use_container_width=True, hide_index=True)
+        st.dataframe(df_scores, use_container_width=True, hide_index=True)
 
     with c_right:
         st.subheader("🩺 Lineups & Injury List")
@@ -1782,38 +1954,45 @@ def main() -> None:
             st.info("Lineup နှင့် Injury စာရင်း ကြည့်ရန် **Fetch Live Football API** ကို နှိပ်ပါ။")
 
     st.divider()
-    st.subheader("📈 LEAGUE PERFORMANCE ANALYTICS")
+    st.subheader(f"📈 LEAGUE PERFORMANCE ANALYTICS ({season_year}-{season_year+1} Season MD 1+)")
     if backtest.get("evaluated", 0) > 0:
+        st.caption(
+            f"2026-2027 ရာသီ Matchday 1 မှစ၍ ကန်ပြီးသား စုစုပေါင်း **{backtest['total_season_matches']}** ပွဲအနက် "
+            f"အစပိုင်း **{warmup_matches}** ပွဲကို အခြေခံထားပြီး ကျန်ပွဲစဉ် **{backtest['evaluated']}** ပွဲလုံးကို စစ်ဆေးတွက်ချက်ထားပါသည်။"
+        )
         ana = backtest["analytics"]
         a1, a2, a3 = st.columns(3)
 
         with a1:
             st.markdown("**1×2 Accuracy Analysis**")
-            _render_dataframe(
-                pd.DataFrame([{"Metric": k, "Result": v} for k, v in ana["1x2"].items()]),
-                use_container_width=True,
-                hide_index=True,
+            render_html_table(
+                ["Metric", "Result"],
+                [[k, v] for k, v in ana["1x2"].items()],
             )
 
         with a2:
             st.markdown("**O/U Accuracy Analysis**")
-            _render_dataframe(
-                pd.DataFrame([{"Metric": k, "Result": v} for k, v in ana["ou"].items()]),
-                use_container_width=True,
-                hide_index=True,
+            render_html_table(
+                ["Metric", "Result"],
+                [[k, v] for k, v in ana["ou"].items()],
             )
 
         with a3:
             st.markdown("**Model Quality**")
-            _render_dataframe(
-                pd.DataFrame([{"Metric": k, "Result": v} for k, v in ana["quality"].items()]),
-                use_container_width=True,
-                hide_index=True,
+            render_html_table(
+                ["Metric", "Result"],
+                [[k, v] for k, v in ana["quality"].items()],
             )
 
-        _render_dataframe(pd.DataFrame(backtest["rows"]), use_container_width=True, hide_index=True)
+        if backtest["rows"]:
+            bt_cols = list(backtest["rows"][0].keys())
+            bt_rows = [[str(r.get(col, "")) for col in bt_cols] for r in backtest["rows"]]
+            render_html_table(bt_cols, bt_rows)
     else:
-        st.info("LEAGUE PERFORMANCE ANALYTICS တွက်ရန် Finished Matches အလုံအလောက် မရှိသေးပါ။")
+        st.info(
+            f"{season_year}-{season_year+1} ရာသီ Matchday 1 မှစ၍ Finished Matches အလုံအလောက် မရှိသေးပါ "
+            f"(လက်ရှိ {len(finished_raw)} ပွဲသာ တွေ့ရှိထားပါသည်)။"
+        )
 
 
 if __name__ == "__main__":
